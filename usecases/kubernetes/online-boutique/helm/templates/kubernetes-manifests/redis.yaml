@@ -31,7 +31,7 @@ spec:
         app: redis-cart
     spec:
       containers:
-      - name: redis
+      - name: server
         image: redis:alpine
         command: ["redis-server"]
         args: ["/conf/redis.conf"]

@@ -90,7 +90,7 @@ sketch_analysis() {
     )
 
     # get all service names as defined by the Blueprint wiring spec
-    if [[ $EXPERIMENT_ID != *"SockShop"* || $EXPERIMENT_ID != *"online-boutique"*  ]]; then
+    if [[ $EXPERIMENT_ID != *"SockShop"* && $EXPERIMENT_ID != *"online-boutique"*  ]]; then
 
         Pods=(
             $(cat $APP_DIR/$APP/wiring/specs/$BUILD_NAME.go | egrep -o "\"[^\"]*_service\"" | uniq)
@@ -99,7 +99,7 @@ sketch_analysis() {
     fi
 
     # ----------------- run -----------------
-    COMMANDS=""
+    COMMANDS=$(mktemp)
 
     for p in ${Pods[@]} ; do
         for l in ${Ls[@]} ; do
@@ -111,13 +111,13 @@ sketch_analysis() {
                             continue
                         fi    
                         
-                        COMMANDS+="python3 ./classify_pod_metrics.py -s "$p" \
-                        -t "$EXPERIMENT_ID" \
-                        -l $l \
-                        -k $k \
-                        -th $th \
-                        -d "$DATASET_DIR/$EXPERIMENT_ID" \
-                        --learning-rate "$eta"\n"
+                        echo "python3 ./classify_pod_metrics.py -s \"$p\" \
+                        -t \"$EXPERIMENT_ID\" \
+                        -l \"$l\" \
+                        -k \"$k\" \
+                        -th \"$th\" \
+                        -d \"$DATASET_DIR/$EXPERIMENT_ID\" \
+                        --learning-rate \"$eta\"" >> $COMMANDS # append to command list 
 
                     done
                 done
@@ -125,7 +125,11 @@ sketch_analysis() {
         done
     done
 
-    echo -e $COMMANDS | python ./parexecute.py
+    # read from file and execute in batch
+    cat $COMMANDS
+    python ./parexecute.py < "$COMMANDS"
+    rm "$COMMANDS"
+
 }
 
 

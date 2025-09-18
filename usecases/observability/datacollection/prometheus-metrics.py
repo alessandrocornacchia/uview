@@ -51,7 +51,7 @@ PROMETHEUS_ENDPOINT = f'http://{args.endpoint}'
 
 prom = PrometheusConnect(
     url = PROMETHEUS_ENDPOINT,
-    headers= {'Host': args.endpoint.split(':')[0]},
+    headers= {'Host': PROMETHEUS_ENDPOINT.split(':')[0]},
     disable_ssl=True)
 
 # Get the list of all the metrics
@@ -97,7 +97,12 @@ if cAdvisor:
 
     for m in container_metrics:
         type = metric_types[m][0]['type'] if m in metric_types else 'counter'
-        q = "%s{%s=~'.*%s.*'}" % (m, config['global']['service_label'], P)
+        other_labels = config['global']['other_labels'] if 'other_labels' in config['global'] else {}
+
+        # build other label string with syntax k='v' separated by comma
+        other_label_str = ','.join([f"{k}='{v}'" for k,v in other_labels.items()])
+
+        q = "%s{%s=~'.*%s.*', %s}" % (m, config['global']['service_label'], P, other_label_str)
         if type == 'counter':
             # recommended by prometheus doc averaging over at least 4x scraping interval
             q = f'rate({q}[{4*SCRAPING}s])' 

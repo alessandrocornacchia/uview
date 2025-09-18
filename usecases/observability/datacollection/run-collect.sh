@@ -15,7 +15,7 @@ export EXPERIMENT_ID=$1
 # *************** SCRIPT PARAMETERS (defaults) ********************
 APP_DEFAULT='dsb_hotel'
 BASEDIR="$APP_DIR/$APP"
-
+EXPERIMENT_CONFIG_FOLDER="$DATASET_DIR/configs/$EXPERIMENT_ID"
 # enable/disable collection of these
 START_TIME_DEFAULT="2024-09-09 19:57:00"
 END_TIME_DEFAULT="2024-09-09 19:58:00"
@@ -41,6 +41,9 @@ if [ -z "$EXPERIMENT_START_TS" ]; then
 fi
 
 # log the configuration
+echo "> Experiment ID: $EXPERIMENT_ID"
+echo "> Application: $APP"
+echo "> Experiment config folder: $EXPERIMENT_CONFIG_FOLDER"
 echo "> Requested start time: $START_TIME_TZ"
 echo "> Requested end time: $END_TIME_TZ"
 echo "> Jaeger endpoint: $JAEGER"
@@ -66,9 +69,11 @@ if [ -d "$BASEDIR/wiring/specs" ]; then
     
     # app is a blueprint-based app
     echo "Detected Blueprint app $APP. Using wiring specs in $BASEDIR/wiring/specs"
+    
     SVC=($(cat $BASEDIR/wiring/specs/original.go | egrep -o "\"[^\"]*_service\"" | uniq))
 
 else
+    
     # we assume then is k8s
     echo "Assuming k8s app $APP. "
     SVC=(
@@ -84,27 +89,22 @@ else
         'redis-cart'
         'frontend'
     )
+
 fi
 
 echo "> Services found: ${SVC[@]}"
+echo "> Frontend service: $FRONTEND_SVC_NAME"
 
-# detect frontent service name, needed for traces (all going through it)
-for s in "${SVC[@]}" ; do
-    if [[ $s == *"frontend"* ]]; then
-        FRONTEND_SVC=$s
-    fi
-done
-
-echo "> Frontend service detected as: $FRONTEND_SVC"
-
+# TODO : ugly hardcoded frontend name in .env. The name depends on OTEL instrumentation, 
+# should be detected by querying Jaeger API, which has no public docs however
 
 # downlaod traces and produce sampled versions
-python ./jaeger_traces.py --jaeger-endpoint "$JAEGER" --service "unknown_service:frontend_service_process" --end "$END_TIME_TZ" --start "$START_TIME_TZ" -D $TRACES_DIR -y download
+python ./jaeger_traces.py --jaeger-endpoint "$JAEGER" --service "$FRONTEND_SVC_NAME" --end "$END_TIME_TZ" --start "$START_TIME_TZ" -D $TRACES_DIR -y download
 
 echo "Sampling traces..."
 for p in $PERCENTAGE_SAMPLE ; do
     echo "==> sampling $p%"
-    python ./jaeger_traces.py --service "unknown_service:frontend_service_process" --end "$END_TIME_TZ" --start "$START_TIME_TZ" -D $TRACES_DIR sample -p $p
+    python ./jaeger_traces.py --service "$FRONTEND_SVC_NAME" --end "$END_TIME_TZ" --start "$START_TIME_TZ" -D $TRACES_DIR sample -p $p
 done
 
     
@@ -129,14 +129,15 @@ for Service in "${SVC[@]}" ; do
     "-r $TIME_RESOLUTION"
     "--service" "$Service"
     "--directory" "\"$METRICS_DIR\""
-    "--config" "\"./metric_config.yaml\""
+    "--config" "\"./metric_config-$APP.yaml\""
     )
 
     # dry-run only prints
     if [ $# -eq 2 ] && [ $2 == "--dry-run" ] ; then
         echo "${CMD[@]}"
     else
-    # run it
+        # run it
+        echo "${CMD[@]}"
         eval "${CMD[@]}"
     fi
 
