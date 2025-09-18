@@ -129,7 +129,7 @@ print("Labeled test file written to disk:", labeled_file)
 if num_anomalous_metric_samples == 0:
     if task != "dynamic_sampling":
         print("No anomalies found in the test set, exiting...")
-        sys.exit(0)
+        # sys.exit(0)
 
 # classifier parameters
 n = len(df_train)                 # stream size

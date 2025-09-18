@@ -17,26 +17,29 @@ anomalies = f'{basedir}/{DATASET_TIMEFRAME}/faults.csv'
 
 #%% # join all classification results in a single dataframe
 
+# these are the services we know experienced faults
 faulty_services = pd.read_csv(anomalies, usecols=['service']).service.unique()
+
+# these are the services we have metrics for
 services = [d for d in os.listdir(resdir) if os.path.isdir(os.path.join(resdir, d))]
 
 # sanity check, assert we have same names in faulty services (taken from anomaly file) and the ones we derive from the results
+# if not, we try to fix it by looking for substrings and use the name of the service in results folder from now on.
 num_name_conflicts = list(set(services) - set(faulty_services))
 if len(num_name_conflicts):
     for i in range(len(faulty_services)):
         for j in range(len(services)):
             if services[j] in faulty_services[i]:
-                print(f"{faulty_services[i]} resolved to {services[j]}")
+                print(f"⚠️ Found name {faulty_services[i]} in faults.csv but the service directory in result folder is named {services[j]}.\nUsing name {services[j]}, you are not required to take other actions if you believe they refer to the same service.")
                 faulty_services[i] = services[j]
                 break
 
-try:
-    assert len(set(services) - set(faulty_services)) == 0
-except AssertionError:
-    print(f"Name conflicts: {num_name_conflicts}")
-    print(f"Faulty services: {faulty_services}")
-    print(f"Services: {services}")
-    sys.exit(1)
+# # this is a redundant check
+# try:
+#     assert len(set(services) - set(faulty_services)) == 0
+# except AssertionError:
+#     print("❌ Error, there are inconsistencies between the service name in anomalies file faults.csv and the ones in results folder. They must be the same.")
+#     sys.exit(1)
 
 dfs = []
 for svc in services:
@@ -91,6 +94,9 @@ else:
 
 #%%
 # for faulty services plot precision, recall and f1
+
+# this variable tracks whether there are common configurations that "work well" for all faulty services  
+# it essentially computes the intersection of the top20 configurations for each faultuy service
 common_bests = None
 for svc in faulty_services:
     data=res.query(f'service == "{svc}"').sort_values(by='recall')
@@ -115,9 +121,7 @@ for svc in faulty_services:
         common_bests = top10[['configuration']]
     else:
         common_bests = pd.merge(common_bests, top10[['configuration']], on='configuration')
-    print("Common top-10 (F1 score) sketch configurations (only useful for faulty services): ")
-    print(common_bests)
-
+    
     plt.figure(figsize=(5,2))
     top10.plot\
     .bar(x='configuration', ax=plt.gca(), rot=80)
@@ -128,14 +132,20 @@ for svc in faulty_services:
     else:
         plt.show()
 
+if len(common_bests):
+    print('📊 These hyperparameter configurations are in the top-20 best configurations (faulty services only):')
+    print(common_bests)
+
 #%%
 for svc in non_faulty:
+    print('')
+    print(f'== Computing FPR and accuracy: service {svc} ==')
     data=res.query(f'service == "{svc}"').sort_values(by='fpr', ascending=False)
     data['configuration'] = 'k' + data["k"].astype(str) + '_l' + data["l"].astype(str) + '_th' + data["threshold"].astype(str) + '_eta' + data["eta"].astype(str)
 
     top = data[['configuration', 'fpr', 'accuracy']].tail(20)
     common_bests = pd.merge(common_bests, top[['configuration']], on='configuration')
-    print(common_bests)
+
     plt.figure(figsize=(5,2))
     top.plot\
         .bar(x='configuration', ax=plt.gca(), rot=80)
@@ -145,4 +155,9 @@ for svc in non_faulty:
         mysavefig(f'{resdir}/{svc}/fpr-accuracy', bbox_inches='tight')
     else:
         plt.show()
+
+if len(common_bests):
+    print('These hyperparameter configurations are in the top-20 best configurations for all services:')
+    print(common_bests)
+
 # %%

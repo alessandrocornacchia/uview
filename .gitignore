@@ -29,3 +29,5 @@ results/**
 **/docker/libmicroview.py
 
 **.original
+
+**.gz

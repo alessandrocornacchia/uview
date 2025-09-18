@@ -83,14 +83,20 @@ service_dirs = [x for x in os.listdir(directory) if os.path.isdir(os.path.join(d
 header = ['k','l','th','eta','f1','precision','recall','fpr']
 #service_dirs.remove('frontend') # TODO remove if you also want to use frontend !!
 
-#%% Assume all sketches would have the same configuration of the hyper-parameters, plot the performance of each sketch
-with open(directory + 'performance.csv', 'w') as f:
+NON_TUNED_HYPERPARAMETER_FILENAME = "performance.csv"
+TUNED_HYPERPARAMETER_FILENAME = "best_config_parameters_and_performance.csv"
+
+with open(directory + f'/{NON_TUNED_HYPERPARAMETER_FILENAME}', 'w') as f:
         f.write(','.join(header) + '\n')
 
+"""
+Here we compute the performance when all sketches use the same hyperparameters, i.e., no tuning per service
+"""
 for k,l,th,eta in itertools.product(ks,ls,ths,etas):
     
     configlabel = f'k{k}_l{l}_t{th:.1f}_eta{float(eta)}'
     files = [f'{directory}{svc}/{configlabel}/classification.csv' for svc in service_dirs]
+    
     df = aggregate_classifications(files)
     if df is not None:  # for non valid combinations of parameters it might return none
         
@@ -107,11 +113,16 @@ for k,l,th,eta in itertools.product(ks,ls,ths,etas):
         fpr = fp / (fp + tn)
 
         # append to csv all performance metrics
-        with open(directory + 'performance.csv', 'a') as f:
+        with open(directory + f'/{NON_TUNED_HYPERPARAMETER_FILENAME}', 'a') as f:
             f.write(f'{k},{l},{th:.1f},{eta},{f1},{precision},{recall},{fpr}\n')
 
-#%% Aggregate sketches using best configuration for each service
-best_config = pd.read_csv(directory + 'best_config_parameters_and_performance.csv')
+# Aggregate sketches using best configuration for each service
+try:
+    best_config = pd.read_csv(directory + f'/{TUNED_HYPERPARAMETER_FILENAME}')
+except FileNotFoundError:
+    print(f'Error: {directory + f"/{TUNED_HYPERPARAMETER_FILENAME}"} not found. It must be exported by eval-predictions.py. Run hyperparameter tuning first')
+    sys.exit(1)
+
 configs = best_config.apply(
     lambda x: f'{x["service"]}/k{x["k"]}_l{x["l"]}_t{x["threshold"]:.1f}_eta{float(x["eta"])}', 
     axis=1

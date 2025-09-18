@@ -27,7 +27,7 @@ savefig = True
 resdir = f'{basedir}/{DATASET_TIMEFRAME}/results'
 include_head = False
 
-print(f"Running tracing tool, detection algorithm: {os.environ.get('ALGORITHM').lower()}")
+print(f"Running tracing tool, detection algorithm (env variable ALGORITHM): {os.environ.get('ALGORITHM').lower()}")
 # all available classifications for different sketch parameters (only if FDsketch is used)
 
 if os.environ.get("ALGORITHM").lower() == "fdsketch":

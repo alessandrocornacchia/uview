@@ -28,10 +28,11 @@ echo $EXPERIMENT_ID
 # these variables will have UTC+00 as timezone, because logs are generated on mcnodes which are in UTC+00 
 export EXPERIMENT_START_TS="$(cat $DATASET_DIR/$EXPERIMENT_ID/anomalies.log | head -n 1 | cut -f 1 -d ',') UTC+00"
 
-# 5th anomaly injected
+# this is the timestamp where we start the test set
+# we include up to 10 anomalies in the training set to serve as validation data for the hyper-parameter tuning.
 export START_INJECT_TS="$(cat $DATASET_DIR/$EXPERIMENT_ID/anomalies.log | grep "# of targets" | head -n 10 | cut -f 1 -d ',' | tail -n1) UTC+00"
 
-# end of exeperiment after last anomaly is injected
+# end of exeperiment after last anomaly is injected (grep on "End of anomaly" string)
 export END_INJECT_TS="$(cat $DATASET_DIR/$EXPERIMENT_ID/anomalies.log | grep "End of anomaly" | head -n 1 | cut -f 1 -d ',') UTC+00"
 
 
@@ -153,6 +154,10 @@ hypertuning() {
     echo ""
 
     python eval-predictions.py -e=${EXPERIMENT_ID}
+    if [ $? -ne 0 ]; then
+        echo "Error evaluating predictions"
+        exit 1
+    fi
 
 
     echo ""
@@ -162,7 +167,10 @@ hypertuning() {
     echo ""
 
     python merge.py -e=${EXPERIMENT_ID}
-
+    if [ $? -ne 0 ]; then
+        echo "Error merging predictions"
+        exit 1
+    fi
 }
 
 
