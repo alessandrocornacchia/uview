@@ -107,9 +107,10 @@ if cAdvisor:
             # recommended by prometheus doc averaging over at least 4x scraping interval
             q = f'rate({q}[{4*SCRAPING}s])' 
         
-        # when many replicas of the same kind, aggregate using function specified here
-        # not meaningful now
-        #q = f"{config['cAdvisor']['aggFunction']}({q}) by (image, container)"
+        # when many metrics of the same kind, it can be that they refer to different replicas of a pod. 
+        # Then use an aggregation using function specified in the configuration file
+        
+        q = f"{config['cAdvisor']['aggFunction']}({q}) by (image, container)"
         queries.append(q)
 
 

@@ -111,11 +111,10 @@ func (e *Engine) RunRequest(client *http.Client, req *RequestInfo, stat_channel 
 	var resp *http.Response
 	var err error
 	vals := req.Fn(e.IsOriginal)
-	
-	
+
 	// log request details
 	log.Println("Making request to", req.Url, "with args", PrettyPrintVals(vals))
-	
+
 	// Make request
 	if req.Type == "POST" {
 		resp, err = client.PostForm(req.Url, vals)
@@ -253,7 +252,6 @@ func (e *Engine) RunOpenLoop() {
 	log.Println("Finished all requests")
 }
 
-
 func (e *Engine) Run() {
 	// right now supports only one API
 	api := e.Workload.GetAPIs()[0]
@@ -285,7 +283,7 @@ func (e *Engine) Run() {
 			defer wg.Done()
 			client := http.Client{}
 			for curReqs < max_reqs {
-				
+
 				encoded_url, err1 := url.Parse(target_url)
 				if err1 != nil {
 					log.Fatal("Failed to parse URL")
@@ -297,7 +295,7 @@ func (e *Engine) Run() {
 				// HTTP GET
 				log.Println("Making GET request to", encoded_url.String())
 				resp, err := client.Get(encoded_url.String())
-				
+
 				duration := time.Since(start)
 				var stat Stat
 				stat.Start = start.UnixNano()
@@ -396,8 +394,8 @@ func main() {
 	workload_conf := NewHttpWorkload(&config)
 	engine := &Engine{Workload: workload_conf, Registry: workload.NewWorkloadRegistry(), IsOriginal: config.IsOriginal, OutFile: *outfilePtr}
 	// if NumReqs is specified, run closed loop
-	if config.NumReqs != 0 {
-		log.Println("Running closed loop with", config.NumReqs, "requests")
+	if config.NumReqs > 0 {
+		log.Println("Running load generator for ", config.NumReqs, "requests. Use negative value or 0 to control number of requests through duration and tput.")
 		engine.Run()
 	} else {
 		log.Println("Running open loop for", config.Duration)

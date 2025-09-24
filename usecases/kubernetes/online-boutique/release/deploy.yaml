@@ -302,7 +302,12 @@ data:
         replacement: /api/v1/nodes/$1/proxy/metrics/cadvisor
         source_labels:
         - __meta_kubernetes_node_name
-        target_label: __metrics_path__
+        target_label: __metrics_path__      
+      metric_relabel_configs:
+      # Keep metrics that match our namespace
+      - source_labels: [namespace]
+        regex: online-boutique-cornaca
+        action: keep
       scheme: https
       tls_config:
         ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
@@ -441,6 +446,9 @@ data:
       job_name: kubernetes-pods
       kubernetes_sd_configs:
       - role: pod
+        namespaces:
+          names:
+          - online-boutique-cornaca  # Only scrape this namespace
       relabel_configs:
       - action: keep
         regex: true
@@ -488,6 +496,9 @@ data:
       job_name: kubernetes-pods-slow
       kubernetes_sd_configs:
       - role: pod
+        namespaces:
+          names:
+          - online-boutique-cornaca  # Only scrape this namespace
       relabel_configs:
       - action: keep
         regex: true
@@ -1883,6 +1894,8 @@ spec:
               value: "prometheus"
             - name: PROMETHEUS_SERVER_URL
               value: "http://prometheus.observe-cornaca:9090"
+            - name: BADGER_TTL
+              value: "72h"  # Automatically delete traces older than 72 hours
           livenessProbe:
             httpGet:
               path: /

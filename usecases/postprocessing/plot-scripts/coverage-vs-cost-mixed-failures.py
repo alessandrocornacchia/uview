@@ -10,14 +10,20 @@ import pandas as pd
 import seaborn as sns
 import matplotlib.pyplot as plt
 from utils import load_traces, mysavefig, preprocess_traces
-from utils import compute_trace_statistics
+from utils import compute_trace_statistics_on_training
 import platform
 import numpy as np
-from globals import *
+from pathlib import Path
+from dotenv import load_dotenv
 
-""" Reads file frontend_sketch_sampled.csv.gz which contains remaining traces after sampling
+# from globals import *
+
+""" 
+    Reads file frontend_sketch_sampled.csv.gz which contains remaining traces after sampling
     the test dataset with PodSketch. Assume that sketch_tracer.py has been run before 
-    this script."""
+    this script.
+    
+"""
 
 
 def extract_param_from_file_name(label, param):
@@ -28,86 +34,114 @@ def extract_param_from_file_name(label, param):
                 return li.split(param)[1]
         return None
 
-
 savefig = True
 per_operation_thresh = '3-sigma' #, '95th'  # change to None to use static threshold of 200ms
-alpha = 1 #1.2
-frontend =  os.getenv('FRONTEND_SVC_NAME', 'frontend')
-plotdir = None
-plot_uview_vs_fixed_only = True
 legend = False
 
-#if 'DATASET_TIMEFRAME' not in globals():
+# path to the artifacts folders we want to analyze
 experiments = {
     # 'all' : '14Sept0950',
-    'all' : 'DSBHotel',
+    'DSBHotel' : Path(os.getenv('HOME', '/home/cornaca') + '/uview/usecases/experiments/DSBHotel').absolute(),
+    'OnlineBoutique' : Path(os.getenv('HOME', '/home/cornaca') + '/uview/usecases/experiments/online-boutique').absolute()
+    # 'all' : Path(os.getenv('HOME', '/home/cornaca') + '/uview/usecases/experiments/NSDI26').absolute()
+    # 'all' : Path(os.getenv('HOME', '/home/cornaca') + '/uview/usecases/experiments/NSDI26').absolute()
     # 'cpu' :         'VAE-SockShop-CPU',
     # 'memory' :      'VAE-SockShop-memory',
     # 'redis' :       'VAE-SockShop-redis',
 }
 
 # filter who to plot
-PLOT_ONLY = ['head_5', 'head_20', 'best_config']
+PLOT_ONLY = ['head_5', 'head_20', 'best_config', 'oracle']
 
 #else:
 #    experiments = {
-#        'generic' : 'DATASET_TIMEFRAME'
+#        'generic' : 'EXPERIMENT_ID'
 #    }
 
 #%% Plot cost vs coverage scatterplot for all parameters
 
 all_exp_df = []
-for exp, DATASET_TIMEFRAME in experiments.items():
-        
-    print(f'Timeframe using {DATASET_TIMEFRAME}')
+for exp, EXPERIMENT_ID in experiments.items():
     
-    frontend = "frontend" if "sockshop" in DATASET_TIMEFRAME.lower() else os.getenv('FRONTEND_SVC_NAME', 'frontend')
+    # TODO after computing trace thresholds and GT should go loop for different classification algorithms, only thing that changes is the dataset with sampled traces
+    # also the pat specific to the sketch must be ran only if sketch is used.
+    print('\n===============================')
+    print(f'Using dataset {EXPERIMENT_ID}')
+    
+    # load environment variables from the experiment folder
+    dotenv_path = Path(f'{EXPERIMENT_ID}/.env')
+    if not dotenv_path.exists():
+        print(f"⚠️ .env file not found at {dotenv_path}. Trying continue with default values.")
+    else:
+        print(f'Loading environment variables from {dotenv_path}')
+        load_dotenv(str(dotenv_path), override=True)
 
-    resdir = f'{basedir}/{DATASET_TIMEFRAME}/results/'
-    tracedir = f'{basedir}/{DATASET_TIMEFRAME}/traces'
-    if plotdir is None:
-        plotdir = resdir
-        print(f"Saving plots in {plotdir}")
+    frontend =  os.getenv('FRONTEND_SVC_NAME', 'frontend')
+    
+    print(f'Assuming frontend service is called {frontend}')
+
+    # frontend = "frontend" if "sockshop" in EXPERIMENT_ID.lower() else os.getenv('FRONTEND_SVC_NAME', 'frontend')
+
+    resdir = f'{EXPERIMENT_ID}/results/'
+    tracedir = f'{EXPERIMENT_ID}/traces'
+    
+    print(f'Loading traces from {tracedir}/{frontend}_sketch_sampled.csv.gz')
 
     res = pd.read_csv(f'{tracedir}/{frontend}_sketch_sampled.csv.gz', 
                         compression='gzip', 
                         parse_dates=['startTime', 'endTime'],
                         index_col='startTime')
     
+    if res.empty:
+        print("⚠️ No traces sampled by the sketch!")
+
     # oracle is if we hold sampling when we have introduced anomalies 
     res.rename(columns={'label': 'oracle'}, inplace=True)   
     res['oracle'] = res['oracle'].astype('bool')
 
     # remove /_healthz
     res = res[res['operation'] != '/_healthz']
+    
 
     if per_operation_thresh is not None:
         
-        # recompute trace statistics if not already computed, percentiles per operation
-        if not os.path.exists(tracedir + f'traces_{per_operation_thresh}.csv'):
-            print('Recomputing thresholds for anomalous traces')
-            compute_trace_statistics(f'{tracedir}/{frontend}.csv.gz', tracedir)
+        print('Computing thresholds for anomalous traces')
+        compute_trace_statistics_on_training(f'{tracedir}/{frontend}.csv.gz', tracedir)
 
-        
-        # use 3-sigma to classify ground truth traces TODO: why not user handler
+        # use 3-sigma to classify ground truth traces
         thresholds = pd.read_csv(os.path.join(tracedir, f'traces_{per_operation_thresh}.csv')).set_index('operation')
         
+        # drop row with index /_healthz
+        if '/_healthz' in thresholds.index:
+            thresholds = thresholds.drop(index='/_healthz')
         
+        
+        print(f"Using per-operation thresholds for faulty traces: {per_operation_thresh}")
+        print("Thresholds (s)")
+        print(thresholds)
+        print("Operations in traces:", set(thresholds.index))
+
         # exclude from res operations for which we do not have thresholds
         operations_without_threshold = set(res['operation']) - set(thresholds.index)
+                
         if len(operations_without_threshold) > 0:
             print("Operations not in training set:", operations_without_threshold, "skipping them.")
+        
         res = res[res['operation'].isin(thresholds.index)]
         
-
+        # determine faulty traces: those violating SLOs defined as 3-sigma above mean per operation or with rpc errors
         res['faulty'] = res.apply(
-            lambda x: (x['duration-ms'] > alpha * thresholds.loc[x['operation']].iloc[0]) | x['rpcErrors'], 
+            lambda x: (x['duration-ms'] > thresholds.loc[x['operation']].iloc[0]) | x['rpcErrors'], 
             axis=1
         )
+        
+        print(f"Number of faulty traces: {res['faulty'].sum()} out of {len(res)}")
         
     else:
         th = 200
         res['faulty'] = (res['duration-ms'] > th) | res['rpcErrors']
+
+
 
     Nfaulty = res['faulty'].sum()
     Nerr = res['rpcErrors'].sum()
@@ -154,41 +188,44 @@ for exp, DATASET_TIMEFRAME in experiments.items():
     # reverse eta colors list
     eta_colors = eta_colors[::-1]
 
-    if plot_uview_vs_fixed_only:
-        fig = plt.figure(dpi=300, figsize=(2,1.5))
+    # ----- plot
+    fig = plt.figure(dpi=300, figsize=(2,1.5))
 
-        for i in range(len(etas)):
-            
-            ax = sns.scatterplot(
-                data=data[data['eta'] == etas[i]], 
-                x='coverage_norm', 
-                y='overhead_norm', 
-                #hue='legend',
-                #style='k',
-                color=eta_colors[i],
-                edgecolor='none',
-                markers=True, 
-                ax=plt.gca(),
-                legend=i==0,
-                #s=10,
-                )
+    # plot all etas configurations
+    for i in range(len(etas)):
+        ax = sns.scatterplot(
+            data=data[data['eta'] == etas[i]], 
+            x='coverage_norm', 
+            y='overhead_norm', 
+            #hue='legend',
+            #style='k',
+            color=eta_colors[i],
+            edgecolor='none',
+            markers=True, 
+            ax=plt.gca(),
+            legend=i==0,
+            #s=10,
+            )
 
-        # # plot the oracle
-        # sns.scatterplot(
-        #     data=data[data['index'] == 'oracle'],
-        #     x='coverage_norm',
-        #     y='overhead_norm',
-        #     color='black',
-        #     markers=True,
-        #     # empty marker
-        #     marker='o',
-        #     edgecolor='black',
-        #     facecolor='none',
-        #     linewidth=1.5,
-        #     ax=plt.gca(),
-        #     s=40)
+    # plot the oracle
+    if 'oracle' in PLOT_ONLY:
+        sns.scatterplot(
+            data=data[data['index'] == 'oracle'],
+            x='coverage_norm',
+            y='overhead_norm',
+            color='black',
+            markers=True,
+            # empty marker
+            marker='d',
+            edgecolor='black',
+            facecolor='black',
+            linewidth=1.5,
+            ax=plt.gca(),
+            s=40)
 
-        # plot the optimal
+    
+    # plot the optimal
+    if 'best_config' in PLOT_ONLY:
         sns.scatterplot(
             data=data[data['index'] == 'best_config'],
             x='coverage_norm',
@@ -204,103 +241,41 @@ for exp, DATASET_TIMEFRAME in experiments.items():
             s=60)
 
 
-        #plt.legend(bbox_to_anchor=(1.05, 1.05), loc=2, fontsize=8, ncol=1)
-        if legend:
-            plt.legend([f'$\\eta={e:g}$' for e in etas_num], loc='upper left', fontsize=8)
+    #plt.legend(bbox_to_anchor=(1.05, 1.05), loc=2, fontsize=8, ncol=1)
+    if legend:
+        plt.legend([f'$\\eta={e:g}$' for e in etas_num], loc='upper left', fontsize=8)
 
-        #plt.ylabel('False Positive [%]')
-        plt.ylabel(None)
-        plt.xlabel('Coverage [%]')
-        plt.grid(ls="-", alpha=0.4)
-        plt.xlim([0,100])
-        plt.ylim([0,100])
+    #plt.ylabel('False Positive [%]')
+    plt.ylabel(None)
+    plt.xlabel('Coverage [%]')
+    plt.grid(ls="-", alpha=0.4)
+    plt.xlim([0,100])
+    plt.ylim([0,100])
 
-        # reduce axis line thickness
-        # reduce thickness of the axis
-        for axis in ['top','bottom','left','right']:
-            ax.spines[axis].set_linewidth(0.5)
+    # reduce axis line thickness
+    # reduce thickness of the axis
+    for axis in ['top','bottom','left','right']:
+        ax.spines[axis].set_linewidth(0.5)
 
-        # reduce thickness of the ticks
-        ax.xaxis.set_tick_params(width=0.7)
-        ax.yaxis.set_tick_params(width=0.7)
-        
-        ax.tick_params(axis='y', direction='in')
-        ax.tick_params(axis='x', direction='in')
+    # reduce thickness of the ticks
+    ax.xaxis.set_tick_params(width=0.7)
+    ax.yaxis.set_tick_params(width=0.7)
+    
+    ax.tick_params(axis='y', direction='in')
+    ax.tick_params(axis='x', direction='in')
 
-        if savefig:
-            name = f'cost_vs_coverage_all_sketches-{exp}-uview_vs_fixed'
-            if not per_operation_thresh:
-                name = name + f'_fth{th}'
-            mysavefig(plotdir + name, bbox_inches='tight', pad_inches=0)
-        else:
-            plt.show()
-
-        #plt.title(f'# faulty={Nfaulty}, # error={Nerr}')
+    if savefig:
+        name = f'cost_vs_coverage_all_sketches-{exp}-uview_vs_fixed'
+        if not per_operation_thresh:
+            name = name + f'_fth{th}'
+        mysavefig(resdir + name, bbox_inches='tight', pad_inches=0)
     else:
-        fig = plt.figure(dpi=300, figsize=(5,4))
+        plt.show()
 
-        for i in range(len(etas)):
-            sns.scatterplot(
-                data=data[data['eta'] == etas[i]], 
-                x='coverage_norm', 
-                y='overhead_norm', 
-                hue='legend',
-                style='k',
-                palette='tab10',
-                markers=True, 
-                ax=plt.gca(),
-                legend=i==0,
-                s=sizes[i])
-
-        # plot the oracle
-        sns.scatterplot(
-            data=data[data['index'] == 'oracle'],
-            x='coverage_norm',
-            y='overhead_norm',
-            color='black',
-            markers=True,
-            # empty marker
-            marker='o',
-            edgecolor='black',
-            facecolor='none',
-            linewidth=1.5,
-            ax=plt.gca(),
-            s=100)
-
-        # plot the optimal
-        sns.scatterplot(
-            data=data[data['index'] == 'best_config'],
-            x='coverage_norm',
-            y='overhead_norm',
-            color='black',
-            markers=True,
-            # empty marker
-            marker='o',
-            edgecolor='red',
-            facecolor='none',
-            linewidth=1.5,
-            ax=plt.gca(),
-            s=100)
-
-
-        plt.legend(bbox_to_anchor=(1.05, 1.05), loc=2, fontsize=8, ncol=1)
-        #plt.legend(loc='lower right', fontsize=8)
-
-        plt.ylabel('Overhead [False Positive %]')
-        plt.xlabel('Coverage [%]')
-        plt.grid()
-        plt.xlim([0,100])
-        plt.ylim([0,100])
-        plt.title(f'# faulty={Nfaulty}, # error={Nerr}')
-
-        if savefig:
-            name = f'cost_vs_coverage_all_sketches-{exp}'
-            if not per_operation_thresh:
-                name = name + f'_fth{th}'
-            mysavefig(plotdir + name, bbox_inches='tight')
-        else:
-            plt.show()
-
+    #plt.title(f'# faulty={Nfaulty}, # error={Nerr}')
+    
+    
+    
     # here we filter only the algorithms we want to plot, for all experiments
     idx = PLOT_ONLY
     dff = []
@@ -309,49 +284,41 @@ for exp, DATASET_TIMEFRAME in experiments.items():
     all_exp_df.append(pd.concat(dff))
     all_exp_df[-1]['experiment'] = exp
 
+
+    res = pd.concat(all_exp_df)
+
+    #res.legend = 2* ['head-1%', 'head-20%', 'w/microview']
+    res['legend'] = res[['index', 'experiment']].apply(lambda x: x['index'].replace('_', '-') + ', ' + x['experiment'], axis=1)
+
+    res['algorithm'] = res['index'].apply(lambda x: x.replace('_', '-'))
+    res['algorithm'] = res['algorithm'].apply(lambda x: x if x != 'best-config' else '$\mu$View')
+
+    # dump to csv
+    columns = ['experiment', 'algorithm', 'coverage_norm', 'overhead_norm', 'coverage', 'overhead']
+    print(f'Saving artifacts to {resdir + "coverage-overhead.csv"}')
+    res.to_csv(resdir + 'coverage-overhead.csv', index=False)
+
+
+
+sys.exit(0)
+
+
+
+
 #%%
 
-########################################################################## INDEPENDENT ON ABOVE !!! RUN INTERACTIVELY ##########################################################################
-# plot scatter plot of coverage vs overhead: 
-#  - coverage vs overhead for different failure types on the same graph
-#  - compares head sampling strategies with sketch sampling strategy, where sketch uses optimal fine tuned parameters
-#  
+################### Can run interactively avoiding re-computing above  #################
+
+# Below is debug only code 
+# - quickly plots coverage and overhead barplots with seaborn (different style than NSDI paper)
+# - plots intersections of collected traces sets (debug only)
 
 savefig = False
 
-res = pd.concat(all_exp_df)
-
 pal = sns.color_palette("muted")
-#res.legend = 2* ['head-1%', 'head-20%', 'w/microview']
-res['legend'] = res[['index', 'experiment']].apply(lambda x: x['index'].replace('_', '-') + ', ' + x['experiment'], axis=1)
-
-# plt.figure(dpi=300, figsize=(4,3))
-# # plot the optimal
-# sns.scatterplot(
-#     data=res,
-#     x='coverage_norm',
-#     y='overhead_norm',
-#     hue='experiment',
-#     markers=True,
-#     style='index',
-#     # empty marker
-#     ax=plt.gca(),
-#     s=200)
-# plt.grid()
-# plt.xlim([0,100])
-# plt.ylim([0,100])
-# plt.xlabel('Coverage [%]')
-# plt.ylabel('Overhead [%]')
-# plt.legend(ncol=2, fontsize=6)
-# plt.show()
-
-# plot histograms (like in uView workshop paper)
-
 fig, ax = plt.subplots(1,2, dpi=1200, figsize=(5,2))
 
-res['algorithm'] = res['index'].apply(lambda x: x.replace('_', '-'))
-res['algorithm'] = res['algorithm'].apply(lambda x: x if x != 'best-config' else '$\mu$View')
-
+# plot histograms of coverage and overhead with seaborn (not NSDI paper style)
 sns.barplot(res, 
             x='experiment', 
             y='coverage_norm', 
@@ -386,11 +353,7 @@ if savefig:
     mysavefig(plotdir + 'coverage-overhead', bbox_inches='tight')
 plt.show()
 
-# dump to csv
-columns = ['experiment', 'algorithm', 'coverage_norm', 'overhead_norm', 'coverage', 'overhead']
-res.to_csv(plotdir + 'coverage-overhead.csv', index=False)
-
-#%% Plot intersections vs operation
+#%% Plot intersections vs operation (debug only)
 
 plt.figure(figsize=(6,3))
 res.groupby(by='operation')[['faulty', 'best_config', 'oracle']].sum().plot.bar(ax=plt.gca(),rot=10)

@@ -1,9 +1,9 @@
 	{
-		"num_threads": 10,
-		"num_reqs": 1000,
+		"num_threads": -1,
+		"num_reqs": -1,
 		"tput": 10,
 		"url": "http://mcnodeX:12345",
-		"duration": "2m",
+		"duration": "5m",
 		
 		"apis" : [
 			{

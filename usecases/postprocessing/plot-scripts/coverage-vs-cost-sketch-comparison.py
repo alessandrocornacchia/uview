@@ -8,7 +8,7 @@ import pandas as pd
 import seaborn as sns
 import matplotlib.pyplot as plt
 from utils import load_traces, mysavefig, preprocess_traces
-from utils import get_training_dataset, compute_trace_statistics
+from utils import get_training_dataset, compute_trace_statistics_on_training
 import platform
 import numpy as np
 from globals import *
@@ -72,7 +72,7 @@ for exp, DATASET_TIMEFRAME in experiments.items():
             )
             # training = get_training_dataset(res, f'{basedir}/{DATASET_TIMEFRAME}')
             training_file_path = f'{tracedir}/frontend.csv.gz'
-            compute_trace_statistics(training_file_path, tracedir)
+            compute_trace_statistics_on_training(training_file_path, tracedir)
 
         thresholds = pd.read_csv(tracedir + f'traces_{per_operation_thresh}.csv').set_index('operation')
         res['faulty'] = res.apply(

@@ -10,6 +10,17 @@ fi
 
 EXPERIMENT_ID=$2
 cd ../experiments/$EXPERIMENT_ID
+
+if [ $? -ne 0 ]; then
+    echo -e "\nExperiment folder $DATASET_DIR/$EXPERIMENT_ID does not exist\n"
+    exit 1
+fi
+
+if [ ! -f .env ]; then
+    echo "File .env not found in $DATASET_DIR/$EXPERIMENT_ID"
+    exit 1
+fi
+
 set -a
 . .env
 cd -
@@ -30,7 +41,8 @@ export EXPERIMENT_START_TS="$(cat $DATASET_DIR/$EXPERIMENT_ID/anomalies.log | he
 
 # this is the timestamp where we start the test set
 # we include up to 10 anomalies in the training set to serve as validation data for the hyper-parameter tuning.
-export START_INJECT_TS="$(cat $DATASET_DIR/$EXPERIMENT_ID/anomalies.log | grep "# of targets" | head -n 10 | cut -f 1 -d ',' | tail -n1) UTC+00"
+echo "Using $NUM_INJECTIONS_IN_VALIDATION_DATA anomaly injections in the validation data"
+export START_INJECT_TS="$(cat $DATASET_DIR/$EXPERIMENT_ID/anomalies.log | grep "# of targets" | head -n $NUM_INJECTIONS_IN_VALIDATION_DATA | cut -f 1 -d ',' | tail -n1) UTC+00"
 
 # end of exeperiment after last anomaly is injected (grep on "End of anomaly" string)
 export END_INJECT_TS="$(cat $DATASET_DIR/$EXPERIMENT_ID/anomalies.log | grep "End of anomaly" | head -n 1 | cut -f 1 -d ',') UTC+00"
@@ -72,8 +84,8 @@ sketch_analysis() {
     # parameters for the sketches with grid-search
     # ----------------- parameters -----------------
 
-    Ls=(25 50)
-    Ks=(10 15 20 30)
+    Ls=(20 25 30 50)
+    Ks=(7 10 15 20 30)
     Ths=(99 99.9)
     Etas=(0 0.1 0.01)
     Pods=(

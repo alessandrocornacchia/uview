@@ -14,7 +14,7 @@ anomalies:
 
   num_injection_rounds: 30
 
-  start_delay: '8m'
+  start_delay: '10m'
     
   stressors:
     cpu:

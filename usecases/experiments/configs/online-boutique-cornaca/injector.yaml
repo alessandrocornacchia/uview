@@ -18,11 +18,11 @@ blacklist:
 anomalies:
   
   # every random in [1, period_max_seconds] seconds inject an anomaly
-  period_max_seconds: 300
+  period_max_seconds: 20
 
-  num_injection_rounds: 8
+  num_injection_rounds: 4
 
-  # start_delay: '8m'
+  start_delay: '1m'
     
   stressors:
     cpu:

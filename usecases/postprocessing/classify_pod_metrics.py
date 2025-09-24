@@ -13,6 +13,7 @@ from fdsketch.frequentDirections import FastFrequentDirections, FrequentDirectio
 from sklearn.metrics import f1_score, precision_score, confusion_matrix, recall_score, accuracy_score
 import argparse
 import sys
+import shutil
 
 ############ default args (overriden by cmd line)
 SERVICE = 'redis-cart'
@@ -136,9 +137,16 @@ n = len(df_train)                 # stream size
 m = len(df_train.columns)         # number of features
         
 if k > l:
-    raise argparse.ArgumentTypeError("k must be smaller than l")
+    logf.close()
+    # delete artifacts directory and raise error
+    shutil.rmtree(directory, ignore_errors=True)
+    print(f"Skipping configuration, k={k} must be smaller than l={l}")
+    sys.exit(1)
 if l > m:
-    raise argparse.ArgumentTypeError("l must be smaller than m")
+    logf.close()
+    shutil.rmtree(directory, ignore_errors=True)
+    print(f"Skipping configuration, l={l} must be smaller than number of feature m={m}")
+    sys.exit(1)
 
 #%%
    
@@ -192,6 +200,10 @@ for _, row in df_test.iterrows():
 
 df_test['score'] = test_scores
 df_test['predicted'] = classes
+
+
+# convert to int 0,1
+df_test['predicted'] = df_test['predicted'].astype(int)
 
 
 if task != "dynamic_sampling":

@@ -13,7 +13,6 @@ __pycache__/**
 *.pyc
 *.log
 **.csv
-!faults.csv
 results**
 .vscode/
 .vs/
@@ -31,3 +30,13 @@ results/**
 **.original
 
 **.gz
+
+# artifacts from experiments are generated in usecases/experiments
+usecases/experiments/**
+
+# do not ignore configs
+!usecases/experiments/configs/
+!usecases/experiments/configs/**
+
+## fig folders
+usecases/postprocessing/plot-scripts/fig*/**

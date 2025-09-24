@@ -44,6 +44,8 @@ spec:
               value: "prometheus"
             - name: PROMETHEUS_SERVER_URL
               value: "http://prometheus.{{ .Values.observability.namespace }}:9090"
+            - name: BADGER_TTL
+              value: "72h"  # Automatically delete traces older than 72 hours
           livenessProbe:
             httpGet:
               path: /

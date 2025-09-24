@@ -117,45 +117,57 @@ def main(config):
         sys.exit(1)
 
     if config.loadgen:
-        # Run the load generator on the desired node
-        print(f"Starting workload generator on {loadgen_host}")
 
         loadgen_cmd = f'./wrk_http -config={experiment_path}/{app}.json ' \
                     f'-outfile="{experiment_path}/traces/latency.csv" &> {experiment_path}/loadgen.log &'
-
 
         print("")
         print("=== LOAD GENERATOR ===")
         print(f"Starting async load generator for user requests. Running on: {loadgen_host}.") 
         print(f"{loadgen_cmd}")
         
-        cmd = f'ssh {loadgen_host} "cd {experiment_path} ; set -a ; source .env ; cd {loadgen_dir}; {loadgen_cmd}"'
-        ret = os.system(cmd)
-        if ret != 0:
-            print(f"Error starting workload generator on {loadgen_host}")
+        
+        def ssh_run_cmd(cmd):
+            print(f"Running command: {cmd}")
+            ret = os.system(f'ssh {loadgen_host} "cd {experiment_path} ; set -a ; source .env ; {cmd}"')
+            return ret
+
+        
+        # re-build the load generator binary
+        if ssh_run_cmd(f'cd {loadgen_dir} ; pwd ; which $HOME/.local/bin/go ; $HOME/.local/bin/go build') != 0:
+            print(f"❌ Error building workload generator on {loadgen_host}")
             sys.exit(1)
 
+        # run the binary on the remote host; be careful here we use & to background the process
+        if ssh_run_cmd(f"cd {loadgen_dir} ; {loadgen_cmd}") != 0:
+            print(f"❌ Error starting workload generator on {loadgen_host}")
+            sys.exit(1)
+        
 
     if config.chaos:
-        # Run the anomaly injector locally
-        cmd = f"{anomaly_injector_cmd} -c {experiment_path}/injector.yaml -o {experiment_path}/faults.csv"
-        
         print("")
         print("=== ANOMALY INJECTION ===")
         print(f"Running anomaly injector with command: {cmd}")
 
+        # Run the anomaly injector locally
+        cmd = f"{anomaly_injector_cmd} -c {experiment_path}/injector.yaml -o {experiment_path}/faults.csv"
+        
         with open(f"{dataset_dir}/{experiment_id}/anomalies.log", "w") as outfile:
+            
             ret = subprocess.call(cmd, stdout=outfile, stderr=outfile, shell=True)
+            
             if ret != 0:
                 print(f"\n\n ! Error running anomaly injector. Log file tail:\n")
                 os.system(f"tail -n10 {dataset_dir}/{experiment_id}/anomalies.log")
-
-                if config.loadgen:
-                    print(f"\nKilling the load generator on {loadgen_host}...")
-                    if os.system(f"ssh {loadgen_host} 'pkill wrk_http'") != 0:
-                        print(f"Error killing the load generator on {loadgen_host}")
-
                 sys.exit(1)
+
+        print('')        
+        print("=== CLEANUP LOADGEN ===")
+        if config.loadgen:
+            # here we finished the chaos injection rounds, we can kill the load gen if still running
+            print(f"Killing the load generator on {loadgen_host}...")
+            os.system(f"ssh {loadgen_host} 'kill -9 $(pgrep wrk_http)'")
+
 
     # Do not tear down the app because we want to keep the observability containers up
     # print("")

@@ -73,7 +73,8 @@ def stream_traces(f, out, compression=True, debug=False, overwrite=False):
         if not click.confirm(f'File {out} already exists. Overwrite?', default = True, show_default=True):
             print(f'\r==> 0 new written traces to {out}', end='', flush=True)
             return
-        
+
+#    minStartTime, maxStartTime = None, None    
     with openf(out, compression) as o:
         w = csv.writer(o)
         #w.writerow(row.keys())
@@ -115,9 +116,10 @@ def stream_traces(f, out, compression=True, debug=False, overwrite=False):
             w.writerow(row.values())
             if debug:
                 ret.append(copy.copy(row))
+
     
     print(f'\r==> {i}/{tot} written traces to {out}', end='', flush=True)
-    
+
     with open(os.path.dirname(out) + '/header.csv', 'w') as ff:
         w = csv.writer(ff)
         w.writerow(row.keys())
@@ -157,18 +159,19 @@ def head_sampling(f, p, chunksize=10000):
     print(f'==> Sampling traces in {f} with p={p}')
     header = True
     outfile = f'{f.split(".")[0]}_sampling_{p*100}x.csv.gz'
-    if not os.path.exists(outfile):
-        for chunk in pd.read_csv(f, compression='gzip', chunksize=chunksize):
-            sampled = []
-            for i in range(len(chunk)):
-                if random.random() <= p:
-                    sampled.append(chunk.index[i])
-            chunk.loc[sampled].to_csv(outfile, 
-                        mode='w' if header else 'a', 
-                        header=header, 
-                        index=False, 
-                        compression='gzip')
-            header = False
+    
+    for chunk in pd.read_csv(f, compression='gzip', chunksize=chunksize):
+        sampled = []
+        for i in range(len(chunk)):
+            if random.random() <= p:
+                sampled.append(chunk.index[i])
+        chunk.loc[sampled].to_csv(outfile, 
+                    mode='w' if header else 'a', 
+                    header=header, 
+                    index=False,
+                    compression='gzip')
+        
+        header = False
 
 
 def write_metrics_dataset(path, dataset, columndesc, filetail=''):

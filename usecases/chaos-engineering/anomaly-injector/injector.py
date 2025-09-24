@@ -9,6 +9,7 @@ import logging
 import datetime
 from pytimeparse.timeparse import timeparse
 from chaos_mesh_client import ChaosMeshStressInjector
+import numpy as np
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(message)s')
 
@@ -118,7 +119,14 @@ def get_containers_k8s(config):
 def inject(containers, config, dry_run=False, output=None, client=None):
 
     # get the at random targets (ranging from 1 to all containers)
-    num_targets = random.randint(1, len(containers))
+    
+    # uniform distribution (not so realistic..)
+    # num_targets = random.randint(1, len(containers))
+    
+    # geometric distribution 
+    p = 3 / len(containers)
+    num_targets = min(np.random.geometric(p=p), len(containers))
+
     logging.info('====== # of targets: ' + str(num_targets) + ' =======')
     targets = set()
     i = 0

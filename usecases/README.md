@@ -99,6 +99,21 @@ Running anomaly injector with command: /home/temp/$USER/uview/usecases/chaos-eng
 
 ### Run paper experiments (~3 hours)
 
+#### Configuration
+
+Check that `injector.yaml` and `dsb_hotel.json` under `usecases/experiments/configs/dsbhotel-long/` are as expected.
+Specifically, verify the following:
+
+`injector.yaml`
+-   `num_injection_rounds` field should be around 30, with a gap of between 1 and 120 seconds between each other (maximum determined by `period_max_seconds`, which we assume to be 120).
+-  verify that `start_delay` is set to `10m`. This is the fault-free period at the beginning of the experiment to train the classifiers.
+
+`dsb_hotel.json`
+
+-  `duration` this determines how long the load generator will run. Make sure is sufficiently large for the duration of the experiment, as determined by the `num_injection_rounds` above. A simple way is to set a long `duration` (e.g., `150m`), because the load generator will be automatically killed at the end of the anomaly injection rounds.
+
+#### Run the experiment
+
 To run the actual experiments, we recommend using a `tmux`. You can start a new session with:
 ```bash
 tmux new -s uview
@@ -164,6 +179,8 @@ Alternatively:
 
 ### Run experiments
 
+#### Node setting checkup
+
 This will use a 3-node Kubernetes cluster. Verify the output of `kubectl get nodes` to see the nodes in the cluster.
 
 ```
@@ -175,6 +192,17 @@ mcnode19   Ready    worker          209d    v1.28.2
 ```
 
 The process is similar to the Docker Compose setup, with the difference that the workload generator is deployed as a pod in the cluster this time.
+
+For the experiments we will use high-resolution scraping intervals for Prometheus (1s) to obtain container metrics. For this, the kubelet configuration must be also modified so that the cAdvisor component generates metrics at 1s intervals too. 
+
+As a sanity check, verify that the `kubelet` daemon has been started with the flags `--housekeeping-interval=1s`. This has to be done for all nodes in the cluster. 
+
+```
+mcnode17:[~]$ systemctl cat kubelet | grep housekeeping
+Environment="KUBELET_CONFIG_ARGS=--config=/var/lib/kubelet/config.yaml --housekeeping-interval=1s"
+```
+
+Should any node not have this flag, you need to run the script `usecases/kubernetes/set-housekeeping.sh` with root privileges on that node.
 
 #### Run a quick test
 
@@ -193,14 +221,13 @@ Notice that the `--loadgen` flag is not needed here because the orchestrator wil
 ssh mcnode17
 conda activate uview
 cd ~/uview/usecases/experiments
-python orchestrator.py -c online-boutique-$USER -e online-boutique --chaos
+python orchestrator.py -c online-boutique-$USER-long -e online-boutique --chaos
 ```
-
 
 ### ⚠️ Note 
 We tried to automate the Kubernetes setup by patching the `orchestrator.py` script to ease the reviewers task. However, please note that this is not the original way we ran the experiments in the paper and has not been battle-tested as much as the Docker Compose setup. Please reach out if you encounter any issues.
 
-## Run MicroView analysis pipeline
+# 📊 MicroView analysis and plots
 After the workload finished, it's time to run MicroView to analyze the results.
 
 

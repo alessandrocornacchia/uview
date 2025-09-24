@@ -101,6 +101,11 @@ echo "> Frontend service: $FRONTEND_SVC_NAME"
 # downlaod traces and produce sampled versions
 python ./jaeger_traces.py --jaeger-endpoint "$JAEGER" --service "$FRONTEND_SVC_NAME" --end "$END_TIME_TZ" --start "$START_TIME_TZ" -D $TRACES_DIR -y download
 
+if [ $? -ne 0 ] ; then
+    echo "❌ Error downloading traces from Jaeger. Aborting."
+    exit 1
+fi
+
 echo "Sampling traces..."
 for p in $PERCENTAGE_SAMPLE ; do
     echo "==> sampling $p%"

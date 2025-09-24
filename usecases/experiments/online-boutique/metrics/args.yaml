@@ -1,8 +1,0 @@
-config: ./metric_config-online-boutique.yaml
-directory: /home/cornaca/uview/usecases/experiments/online-boutique/metrics
-duration: null
-end_time: 2025-09-17 15:31:51 UTC+00
-endpoint: mcnode17:30099
-metrics_time_resolution: 1
-service: frontend
-start_time: 2025-09-17 15:20:12 UTC+00

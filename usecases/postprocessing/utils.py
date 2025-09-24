@@ -68,14 +68,30 @@ def preprocess_traces(traces):
         utc=True
     ).dt.tz_convert('Asia/Riyadh')
     traces = traces.sort_values(by='startTime').set_index('startTime')
+    # filter out health check traces
+    traces = traces.query('operation != "/_healthz"')
     return traces
 
 
-def compute_trace_statistics(dataset_filename, dir):
+def compute_trace_statistics_on_training(dataset_filename, dir):
+    """
+    Computes statistics from traces in dataset_filename using only training data
+    
+    Compute statistics:
+    - median
+    - 99.9th percentile
+    - 99th percentile
+    - 95th percentile
+    - mean
+    - 3-sigma
+    
+    Saves statistics to dir
+    Returns a dictionary with dataframes for each statistic
+    """
     
     all = preprocess_traces(load_traces(dataset_filename))
 
-    print("Now keeping only training traces")
+    # use only training data
     df = filter_training_traces(all, f'{dir}/..')
     
     trace_stats = {
@@ -120,8 +136,36 @@ def filter_training_traces(traces, experiment_dir):
     # keep only traces in this timeframe
     start = data_train['timestamp'].iloc[0]
     end = data_train['timestamp'].iloc[-1]
-    print(start, end)
+    
+    print('Sanity check: training starts at', start)
+    print('Sanity check: training ends at', end)
+    
     return traces[start:end]
+
+
+def filter_test_traces(traces, experiment_dir):
+    """
+      read the first and last line from timestamps in data_test.csv in any of the metrics folders
+      and uses that to filter traces collected during the same time interval
+    """
+
+    # obtain test timeframe by looking at first available metrics folder
+    metrics_dir = os.listdir(f'{experiment_dir}/metrics')
+    for d in metrics_dir:
+        if os.path.isdir(f'{experiment_dir}/metrics/{d}'):
+            if 'data_test.csv' in os.listdir(os.path.join(f'{experiment_dir}/metrics', d)):
+                data_test = pd.read_csv(f'{experiment_dir}/metrics/{d}/data_test.csv', parse_dates=['timestamp'])
+                break
+    
+    # keep only traces in this timeframe
+    start = data_test['timestamp'].iloc[0]
+    end = data_test['timestamp'].iloc[-1]
+    
+    print('Sanity check: test starts at', start)
+    print('Sanity check: test ends at', end)
+    
+    return traces[start:end]
+
 
 def get_training_dataset(traces, experiment_dir):
     """ Assumptions: 
