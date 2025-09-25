@@ -22,7 +22,7 @@ anomalies:
 
   num_injection_rounds: 4
 
-  start_delay: '1m'
+  # start_delay: '1m'
     
   stressors:
     cpu:
@@ -32,10 +32,15 @@ anomalies:
       duration: 30
       random_min_duration: 5  # 0 to disable
 
-    mem_capacity:
-      threads: 20
-      size: "70%"
-      # when random_min_duration is used, this is the max duration
-      duration: 30
-      random_min_duration: 5  # 0 to disable
+  redis:
+    # duration is in seconds
+    duration: 5
+    random_min_duration: 0
+
+    # mem_capacity:
+    #   threads: 20
+    #   size: "70%"
+    #   # when random_min_duration is used, this is the max duration
+    #   duration: 30
+    #   random_min_duration: 5  # 0 to disable
 

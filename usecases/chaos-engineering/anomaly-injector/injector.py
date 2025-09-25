@@ -9,6 +9,7 @@ import logging
 import datetime
 from pytimeparse.timeparse import timeparse
 from chaos_mesh_client import ChaosMeshStressInjector
+from redis_injector import KubernetesRedisInjector
 import numpy as np
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(message)s')
@@ -116,13 +117,25 @@ def get_containers_k8s(config):
         logging.error(f"Error getting containers from Kubernetes: {e}")
         return []
 
-def inject(containers, config, dry_run=False, output=None, client=None):
+
+def compute_duration(duration, min_duration=None):
+    """
+    Compute a random duration between min_duration and duration if min_duration is specified.
+    Otherwise, return duration.
+    """
+    if min_duration:
+        return random.randint(min_duration, duration)
+    return duration
+
+def inject(containers, config_yaml, dry_run=False, output=None, client=None):
 
     # get the at random targets (ranging from 1 to all containers)
     
     # uniform distribution (not so realistic..)
     # num_targets = random.randint(1, len(containers))
     
+    config = config_yaml['stressors']
+
     # geometric distribution 
     p = 3 / len(containers)
     num_targets = min(np.random.geometric(p=p), len(containers))
@@ -131,13 +144,12 @@ def inject(containers, config, dry_run=False, output=None, client=None):
     targets = set()
     i = 0
     while i < num_targets:
+        # here choose the containers at random with uniform distribution
         target = random.randint(0, len(containers) - 1)
         if target not in targets:
             targets.add(target)
             i += 1
     logging.info("Selected targets are: " + ",".join([ containers[t] for t in targets]))
-
-    configured_commands = config.keys()
 
     for i in targets:
         # number of anomaly types to inject from those available in the configuration
@@ -164,30 +176,51 @@ def inject(containers, config, dry_run=False, output=None, client=None):
         for anomaly_key in types:
 
             # compute duration (considering random_min_duration if specified)
-            duration = int(config[anomaly_key]["duration"])
-            if config[anomaly_key]["random_min_duration"]:
-                duration = random.randint(config[anomaly_key]["random_min_duration"], duration)
+            duration = compute_duration(
+                int(config[anomaly_key]["duration"]), 
+                config[anomaly_key].get("random_min_duration", None)
+            )
+            
             durations.append(duration)
 
             if client is not None:
                 
                 # Kubernetes + Chaos Mesh
-                
+                microservice = containers[i]
+
+                if microservice == "redis-cart":
+                    # for redis we use app level anomalies
+                    
+                    redis_anomalies = config_yaml.get('redis', None)
+
+                    if redis_anomalies is not None:
+                        
+                        if "duration" in redis_anomalies:    
+                            
+                            duration = compute_duration(
+                                int(redis_anomalies["duration"]), 
+                                redis_anomalies.get("random_min_duration", None)
+                            )
+
+                        client["Redis"].flush_redis_cache(microservice, duration) 
+                    
+                    continue
+
                 logging.info(f"Injecting {anomaly_key} in {containers[i]} using Chaos Mesh...")
                 
-                microservice = containers[i]
+                
                 duration_str = str(duration) + "s"
                 
                 if anomaly_key == "cpu":
                     workers = config[anomaly_key]["ncpu"]
                     load = config[anomaly_key].get("load", 100)
                     if not dry_run:
-                        client.inject_cpu_stress(microservice, duration_str, workers, load=load)
+                        client["ChaosMesh"].inject_cpu_stress(microservice, duration_str, workers, load=load)
                 elif anomaly_key == "mem_capacity":
                     workers = config[anomaly_key]["threads"]
                     size = config[anomaly_key]["size"]
                     if not dry_run:
-                        client.inject_memory_stress(microservice, duration_str, workers, size)
+                        client["ChaosMesh"].inject_memory_stress(microservice, duration_str, workers, size)
                 
             else:
                 
@@ -267,8 +300,10 @@ if __name__=="__main__":
     if 'namespace' in config:
         logging.info(f'Detected Kubernetes deployment. Using namespace {config["namespace"]} and using Chaos Mesh for anomaly injection...')
         containers = get_containers_k8s(config)
-        anomaly_injector_client = ChaosMeshStressInjector(config.get('namespace', None))
-
+        anomaly_injector_client = {
+            'ChaosMesh' : ChaosMeshStressInjector(config.get('namespace', None)),
+            'Redis' : KubernetesRedisInjector(config.get('namespace', None))
+        }
     else:
         containers = get_containers_docker_compose(config)
     
@@ -299,7 +334,7 @@ if __name__=="__main__":
             try:
                 durations = inject(
                     containers,
-                    config['anomalies']['stressors'], 
+                    config['anomalies'], 
                     dry_run=args.dry_run,
                     output=args.output,
                     client=anomaly_injector_client
@@ -326,7 +361,8 @@ if __name__=="__main__":
         pass
 
     if anomaly_injector_client:
-        anomaly_injector_client.cleanup_all_experiments()
+        for client in anomaly_injector_client.values():
+            client.cleanup_all_experiments()
 
     logging.info(f"End of anomaly injection rounds.")
 

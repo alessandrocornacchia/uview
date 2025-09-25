@@ -172,7 +172,9 @@ for _, row in df_train.iterrows():
 threshold = np.percentile(scores, threshold_p)
 print(f'Classification threshold set to : {threshold}', file=logf)
 
-# Classify dataset containing anomalies
+
+####### TEST SET ########
+# Now we can classify dataset containing anomalies
 test_scores = []
 classes = []
 elapsed = []

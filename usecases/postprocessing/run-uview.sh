@@ -84,7 +84,7 @@ sketch_analysis() {
     # parameters for the sketches with grid-search
     # ----------------- parameters -----------------
 
-    Ls=(20 25 30 50)
+    Ls=(15 20 25 30 50)
     Ks=(7 10 15 20 30)
     Ths=(99 99.9)
     Etas=(0 0.1 0.01)

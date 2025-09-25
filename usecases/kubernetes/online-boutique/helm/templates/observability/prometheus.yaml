@@ -239,7 +239,7 @@ data:
       - role: pod
         namespaces:
           names:
-          - {{ .Values.namespace }}  # Only scrape this namespace
+          - {{ .Values.namespace }}
       relabel_configs:
       - action: keep
         regex: true
@@ -283,13 +283,18 @@ data:
         regex: Pending|Succeeded|Failed|Completed
         source_labels:
         - __meta_kubernetes_pod_phase
+      metric_relabel_configs:
+      # Keep metrics that match our namespace
+      - source_labels: [namespace]
+        regex: {{ .Values.namespace }}
+        action: keep
     - honor_labels: true
       job_name: kubernetes-pods-slow
       kubernetes_sd_configs:
       - role: pod
         namespaces:
           names:
-          - {{ .Values.namespace }}  # Only scrape this namespace
+          - {{ .Values.namespace }}
       relabel_configs:
       - action: keep
         regex: true
@@ -329,6 +334,11 @@ data:
         regex: Pending|Succeeded|Failed|Completed
         source_labels:
         - __meta_kubernetes_pod_phase
+      metric_relabel_configs:
+      # Keep metrics that match our namespace
+      - source_labels: [__meta_kubernetes_namespace]
+        regex: {{ .Values.namespace }}
+        action: keep
       scrape_interval: 5m
       scrape_timeout: 30s
   recording_rules.yml: |

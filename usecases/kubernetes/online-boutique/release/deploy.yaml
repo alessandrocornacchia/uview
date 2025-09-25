@@ -448,7 +448,7 @@ data:
       - role: pod
         namespaces:
           names:
-          - online-boutique-cornaca  # Only scrape this namespace
+          - online-boutique-cornaca
       relabel_configs:
       - action: keep
         regex: true
@@ -492,13 +492,15 @@ data:
         regex: Pending|Succeeded|Failed|Completed
         source_labels:
         - __meta_kubernetes_pod_phase
+      metric_relabel_configs:
+      # Keep metrics that match our namespace
+      - source_labels: [namespace]
+        regex: online-boutique-cornaca
+        action: keep
     - honor_labels: true
       job_name: kubernetes-pods-slow
       kubernetes_sd_configs:
       - role: pod
-        namespaces:
-          names:
-          - online-boutique-cornaca  # Only scrape this namespace
       relabel_configs:
       - action: keep
         regex: true
@@ -538,6 +540,11 @@ data:
         regex: Pending|Succeeded|Failed|Completed
         source_labels:
         - __meta_kubernetes_pod_phase
+      metric_relabel_configs:
+      # Keep metrics that match our namespace
+      - source_labels: [__meta_kubernetes_namespace]
+        regex: online-boutique-cornaca
+        action: keep
       scrape_interval: 5m
       scrape_timeout: 30s
   recording_rules.yml: |
@@ -1504,6 +1511,7 @@ spec:
         prometheus.io/port: "8889"
         prometheus.io/path: "/metrics"
         prometheus.io/scrape_slow: "true"
+        sidecar.istio.io/inject: "false"
     spec:
       initContainers:
       - name: wait-for-jaeger

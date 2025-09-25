@@ -41,8 +41,9 @@ legend = False
 # path to the artifacts folders we want to analyze
 experiments = {
     # 'all' : '14Sept0950',
-    'DSBHotel' : Path(os.getenv('HOME', '/home/cornaca') + '/uview/usecases/experiments/DSBHotel').absolute(),
-    'OnlineBoutique' : Path(os.getenv('HOME', '/home/cornaca') + '/uview/usecases/experiments/online-boutique').absolute()
+    # 'DSBHotel' : Path(os.getenv('HOME', '/home/cornaca') + '/uview/usecases/experiments/DSBHotel').absolute(),
+    # 'OnlineBoutique' : Path(os.getenv('HOME', '/home/cornaca') + '/uview/usecases/experiments/online-boutique').absolute(),
+    'OnlineBoutiqueCPU' : Path(os.getenv('HOME', '/home/cornaca') + '/uview/usecases/experiments/online-boutique-cpu').absolute()
     # 'all' : Path(os.getenv('HOME', '/home/cornaca') + '/uview/usecases/experiments/NSDI26').absolute()
     # 'all' : Path(os.getenv('HOME', '/home/cornaca') + '/uview/usecases/experiments/NSDI26').absolute()
     # 'cpu' :         'VAE-SockShop-CPU',

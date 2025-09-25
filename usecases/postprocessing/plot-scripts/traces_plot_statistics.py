@@ -95,8 +95,10 @@ static_threshold = None
 
 if static_threshold is None:
     trace_sla_thresh = pd.read_csv(f'{dir}/traces_999th.csv', index_col='operation')
+    ops = trace_sla_thresh.index.unique()
+    
     resampled['faulty'] = resampled.apply(
-            lambda x: (x['duration-ms'] > trace_sla_thresh.loc[x['operation']].iloc[0]) | x['rpcErrors'], 
+            lambda x: (x['duration-ms'] > (trace_sla_thresh.loc[x['operation']].iloc[0]) if x['operation'] in ops else False) | x['rpcErrors'], 
             axis=1
         )
 else:
@@ -104,6 +106,12 @@ else:
             lambda x: (x['duration-ms'] > static_threshold) | x['rpcErrors'], 
             axis=1
         )
+
+# consider only traces with RPC errors
+rpcErrors = resampled[resampled['rpcErrors']]
+print("\n== Traces with rpcErrors (first 10) ===")
+print(rpcErrors[['traceID', 'operation', 'rpcErrors', 'faulty']].head(10))
+print("==========\n")
 
 # only plot faulty traces over time
 for op in resampled['operation'].unique():
@@ -163,6 +171,7 @@ myplot(f'traces_test_distribution', save=saveplot)
 print('')
 print('')
 print(f'==> Total number of traces: {len(res)}')
+print(f'==> Number of traces per operation: {res.groupby("operation").count()}')
 
 print('====== Training stats ============')
 print(f'==> Total number of traces with rpcErrors: {training["rpcErrors"].sum()}')

@@ -17,6 +17,7 @@ spec:
         prometheus.io/port: "8889"
         prometheus.io/path: "/metrics"
         prometheus.io/scrape_slow: "true"
+        sidecar.istio.io/inject: "false"
     spec:
       initContainers:
       - name: wait-for-jaeger
