@@ -2,6 +2,7 @@ import os
 import random
 
 import subprocess
+import sys
 import time
 import argparse
 import yaml
@@ -328,8 +329,28 @@ if __name__=="__main__":
 
     
     try:
+
+        # parse min and max wait time between injection rounds
+        min_wait_time = config['anomalies'].get('period_min_seconds', None)
+        max_wait_time = config['anomalies'].get('period_max_seconds', None)
+        num_injection_rounds = config['anomalies'].get('num_injection_rounds', 1)
+
+        if max_wait_time is None and min_wait_time is None:
+            logging.error("period_max_seconds and period_min_seconds not specified in the configuration file. Please check your configuration.")
+            sys.exit(1)
+
+        if max_wait_time is None:
+            max_wait_time = min_wait_time
+        elif min_wait_time is None:
+            min_wait_time = max_wait_time
+
+        if min_wait_time > max_wait_time:
+            logging.error("period_min_seconds cannot be greater than period_max_seconds. Please check your configuration.")
+            sys.exit(1)
+
+
         # inject anomalies in a given number of rounds
-        for i in range(config['anomalies']['num_injection_rounds']):
+        for i in range(num_injection_rounds):
             
             try:
                 durations = inject(
@@ -346,8 +367,14 @@ if __name__=="__main__":
             # Here anomaly has been injected in selected targets, we wait until next anomaly injection round
             logging.info(f'Injection round {i} completed...')
             
-            if i < config['anomalies']['num_injection_rounds'] - 1:
-                time_to_next = random.randint(1, config['anomalies']['period_max_seconds'])
+            if i < num_injection_rounds - 1:
+
+                if max_wait_time == min_wait_time:
+                    # in this case this is a deterministic wait time
+                    time_to_next = max_wait_time
+                else:
+                    time_to_next = random.randint(min_wait_time, max_wait_time)
+
                 logging.info(f'Waiting for {time_to_next} seconds before next injection round...')
                 
                 time.sleep(time_to_next)

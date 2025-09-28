@@ -17,10 +17,11 @@ blacklist:
 
 anomalies:
   
-  # every random in [1, period_max_seconds] seconds inject an anomaly
-  period_max_seconds: 150
+  # every random in [period_min_seconds, period_max_seconds] seconds inject an anomaly
+  period_min_seconds: 180
+  period_max_seconds: 360
 
-  num_injection_rounds: 30
+  num_injection_rounds: 6
 
   start_delay: '20m'
     

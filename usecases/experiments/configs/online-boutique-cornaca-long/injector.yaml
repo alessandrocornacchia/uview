@@ -17,12 +17,11 @@ blacklist:
 
 anomalies:
   
-  # every random in [1, period_max_seconds] seconds inject an anomaly
-  period_max_seconds: 150
+  period_max_seconds: 240
 
-  num_injection_rounds: 30
+  num_injection_rounds: 20
 
-  start_delay: '20m'
+  start_delay: '40m'
     
   stressors:
     cpu:
@@ -30,11 +29,11 @@ anomalies:
       load: 100
       # when random_min_duration is used, this is the max duration
       duration: 30
-      random_min_duration: 5  # 0 to disable
+      random_min_duration: 0  # 0 to disable
 
     mem_capacity:
-      threads: 20
-      size: "70%"
+      threads: 1
+      size: "50%"
       duration: 30
       random_min_duration: 5  # 0 to disable
 

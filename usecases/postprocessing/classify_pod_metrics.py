@@ -75,6 +75,8 @@ else:
 # parameters
 TRAIN_FILE = f'{workdir}/{SERVICE}/data_train.csv'
 TEST_FILE = f"{workdir}/{SERVICE}/data_test.csv"
+VALIDATION_FILE = f"{workdir}/{SERVICE}/data_validation.csv"
+
 COL_DESC_FILE = os.path.dirname(TRAIN_FILE) + '/column_desc_test.json'
 anomalies_path = f"{basedir}/faults.csv"
 drop = False
@@ -82,10 +84,27 @@ normalize = True
 nc = 50
 
 df_train = pd.read_csv(TRAIN_FILE, index_col='timestamp', parse_dates=['timestamp'])
+df_validation = pd.read_csv(VALIDATION_FILE, index_col='timestamp', parse_dates=['timestamp'])    
 df_test = pd.read_csv(TEST_FILE, index_col='timestamp', parse_dates=['timestamp'])
 
 #df_train = df_train.replace(0, method='ffill')
 #df_test = df_test.replace(0, method='ffill')
+
+# feature engineering: drop column that are constant for all training set
+
+# original_columns = df_train.columns.tolist()
+# df_train = df_train.loc[:, (df_train != df_train.iloc[0]).any()]
+# dropped_columns = [col for col in original_columns if col not in df_train.columns]
+# df_test = df_test[df_train.columns] # keep only columns in training set 
+# print(f'Number of features after dropping constant ones: {len(df_train.columns)}', file=logf)
+
+# print('Dropping columns:', file=logf)
+# for col in dropped_columns:
+#     print(f'  - {col}', file=logf)
+# if not dropped_columns:
+#     print('  None (no constant columns found)', file=logf)
+
+# sys.exit(1)
 
 if drop:
     cols = ['value_74', 'value_36', 'value_35'] # container_last_seen, container_start_time
@@ -97,19 +116,31 @@ if drop:
         for e in col_name_to_metric(cols, COL_DESC_FILE): 
             print(e, file=f)
 
+
+# add some noise to training data to avoid issues with constant features. 
+#  Noise is calibrated according to standard deviation
+# noise_level = 0.01
+# df_train = df_train + np.random.normal(0, noise_level * df_train.mean(), df_train.shape)
+
+
 if normalize:
     mu = df_train.mean()
     std = df_train.std()
     df_train = ((df_train - mu)/ std).fillna(0)
+
+    # df_train = df_train + np.random.normal(0, 0.01, df_train.shape)
+
     # we compute mean and std over training data. It might happen that a metric
     # is all zero, then in the test data it has some samples. In this case 
     # we don't have an estimate of the standard deviation (it is actually an outlier)
     # therefore we replace it with 1 i.e.,  we don't normalize it
     std.replace([0], 1, inplace=True)
+    df_validation = ((df_validation - mu)/ std).fillna(0)
     df_test = ((df_test - mu)/ std).fillna(0)
 
 
 #Anomalous intervals
+df_validation, anomalies = label_anomalous_samples(df_validation, anomalies_path, SERVICE)
 df_test, anomalies = label_anomalous_samples(df_test, anomalies_path, SERVICE)
 num_anomalous_metric_samples = len(df_test[df_test['label'] == 1])
 print("Number of anomalies labeled:", num_anomalous_metric_samples)
@@ -171,6 +202,36 @@ for _, row in df_train.iterrows():
 #  classification threshold
 threshold = np.percentile(scores, threshold_p)
 print(f'Classification threshold set to : {threshold}', file=logf)
+
+
+##### VALIDATION SET #########
+test_scores = []
+classes = []
+elapsed = []
+feature_scores = []
+for _, row in df_validation.iterrows():
+
+    # Sanity check: NaN and inf values
+    if np.isnan(row).any() or np.isinf(row).any():
+        print(f"❌ {directory}, NaN or inf values found in row: {row.name}")
+        continue
+
+    start = timer()
+    try:
+        # Sanity: keep only first m feature (prevents error if we added other columns to the test set (e.g., labels) --
+        (c, score, score_vec) = classifier.classify(row[:m], th=threshold, eta=eta)
+    except Exception as e:
+        print(f"❌ {directory}, error during classification:", e)
+        raise e
+    
+    test_scores.append(score)
+    classes.append(c)
+    feature_scores.append(score_vec)
+
+df_validation['score'] = test_scores
+df_validation['predicted'] = classes
+# convert to int 0,1
+df_validation['predicted'] = df_validation['predicted'].astype(int)
 
 
 ####### TEST SET ########
@@ -254,7 +315,7 @@ if task != "dynamic_sampling":
         plt.show()
 
     #%%
-    # PR curve (as likely classes are unbalanced)
+    # PR curve
     plot_precision_recall(df_test.label.values, test_scores, f=directory + '/precision_recall' if save_to_disk is not None else None)
 
     #%%
@@ -307,30 +368,61 @@ if task != "dynamic_sampling":
                 fpr]
             ]),file=fres)
 
+
+    f1 = f1_score(df_validation.label.values, df_validation.predicted.values)
+    precision = precision_score(df_validation.label.values, df_validation.predicted.values)
+    recall = recall_score(df_validation.label.values, df_validation.predicted.values, zero_division=np.nan)
+    accuracy = accuracy_score(df_validation.label.values, df_validation.predicted.values)
+    tn, fp, fn, tp = confusion_matrix(df_validation.label.values, df_validation.predicted.values, labels=[0, 1]).ravel()
+    fpr = fp / (fp + tn)
+
+    with open(f'{directory}/results_val.csv', 'w') as fres:
+        print('k,l,threshold,eta,service,f1,precision,recall,accuracy,fpr', file=fres)
+        print(','.join([str(x) for x in [
+                k,
+                l,
+                threshold_p,
+                eta,
+                SERVICE,
+                f1,
+                precision,
+                recall,
+                accuracy,
+                fpr]
+            ]),file=fres)
+
+
+
     # close log file
     logf.close()
 
 
 
-
-#%%
-
 ###### plot metrics task to display metric values and anomaly score over time
 if task == 'plot_metrics':
-    data = df_test
-    ids = [40]
+    
+    ids = [13]
 
     for ID in ids:
+        data = df_test
         data.plot.line(
             y=f'value_{ID}', 
             label=f'metric {ID}',
             style=':')
-    plt.legend()
-    plt.show()
-###### 
+        plt.legend()
+        print('Saving to ', f'{directory}/metric-{ID}-value.png')
+        plt.savefig(f'{directory}/metric-{ID}-value.png', bbox_inches='tight')
 
-
-
+        plt.figure()
+        data = df_train
+        data.plot.line(
+            y=f'value_{ID}', 
+            label=f'metric {ID}',
+            style='r:')
+        plt.legend()
+        print('Saving to ', f'{directory}/metric-{ID}-value-train.png')
+        plt.savefig(f'{directory}/metric-{ID}-value-train.png', bbox_inches='tight')
+    ###### 
 
 
 #%% dynamic frequency sampling

@@ -10,7 +10,7 @@ global:
     container: server
 
   
-# metrics/services to prune -> collect all except
+# feature engineering
 cAdvisor:
   aggFunction: "sum"
   
@@ -18,3 +18,4 @@ cAdvisor:
     metrics:
       - container_start_time_seconds
       - container_last_seen
+      - container_memory_cache

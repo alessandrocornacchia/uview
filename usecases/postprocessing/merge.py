@@ -7,17 +7,53 @@ import sklearn
 import platform
 import itertools
 import sys
-from globals import *
+import argparse
+
+
+def parse_list_arg(arg_string):
+    """Parse a comma-separated string into a list of appropriate types"""
+    if not arg_string:
+        return []
+    
+    items = [item.strip() for item in arg_string.split(',')]
+    parsed_items = []
+    
+    for item in items:
+        try:
+            # Try to convert to int first
+            parsed_items.append(int(item))
+        except ValueError:
+            try:
+                # Try to convert to float
+                parsed_items.append(float(item))
+            except ValueError:
+                # Keep as string if neither int nor float
+                parsed_items.append(item)
+    
+    return parsed_items
+
+def parse_args():
+    parser = argparse.ArgumentParser(description='Merge and evaluate sketch classifications with hyperparameter grid search')
+    
+    parser.add_argument("--id-exp", "-e", type=str, help="Experiment ID", required=False)
+    parser.add_argument('--ks', type=str, required=True,
+                       help='Comma-separated list of k values (e.g., "5,6,7,8,10,15,20,30")')
+    parser.add_argument('--ls', type=str, required=True,
+                       help='Comma-separated list of l values (e.g., "25,50")')
+    parser.add_argument('--ths', type=str, required=True,
+                       help='Comma-separated list of threshold values (e.g., "99,99.9")')
+    parser.add_argument('--etas', type=str, required=True,
+                       help='Comma-separated list of eta values (e.g., "0,0.01,0.1")')
+    
+    return parser.parse_args()
+    
 
 
 def aggregate_classifications(files):
     """
-    Given the output of all sketches, aggregates their results
-    If at least one sketch detects an anomaly, the sample is labeled as anomalous
+    Logical OR of the output of all sketches:
+    if at least one sketch detects an anomaly, the sample is labeled as anomalous
     """
-
-    # TODO here: aggregate only a subset of sketch output, then use this
-    # caveat: you should call this function when you trace, why doing it before?
     
     for i in range(len(files)):
         try:
@@ -82,27 +118,38 @@ def aggregate_classifications(files):
 
 
 
-#%%
 
-# TODO these parameters must not go here (better to read from outside)
-anomalies_path = f"{basedir}/{DATASET_TIMEFRAME}/faults.csv"
-ks = [10, 15, 20, 30] 
-ls = [25, 50]
-ths = [99, 99.9]
-etas = [0, 0.01, 0.1]
+#### ------------------------------ MAIN ----------------------------------------
+args = parse_args()
+
+basedir = os.environ.get('DATASET_DIR', '/data/scratch/cornaca')
+EXPERIMENT_ID = args.id_exp
+
+print(f'==> Reading from {basedir}/{EXPERIMENT_ID}')
+
+anomalies_path = f"{basedir}/{EXPERIMENT_ID}/faults.csv"
+
+# Parse command line arguments for hyperparameters
+ks = parse_list_arg(args.ks)
+ls = parse_list_arg(args.ls)
+ths = parse_list_arg(args.ths)
+etas = parse_list_arg(args.etas)
+
 
 saveplot = True
-directory = f'{basedir}/{DATASET_TIMEFRAME}/results/'
+directory = f'{basedir}/{EXPERIMENT_ID}/results/'
 service_dirs = [x for x in os.listdir(directory) if os.path.isdir(os.path.join(directory, x))]
 
 header = ['k','l','th','eta','f1','precision','recall','fpr']
-#service_dirs.remove('frontend') # TODO remove if you also want to use frontend !!
 
+# this file will contain the classification performance for various sketch sizes
 NON_TUNED_HYPERPARAMETER_FILENAME = "performance.csv"
+# here we store the best configuration per service (i.e., after hypertuning step)
 TUNED_HYPERPARAMETER_FILENAME = "best_config_parameters_and_performance.csv"
 
-with open(directory + f'/{NON_TUNED_HYPERPARAMETER_FILENAME}', 'w') as f:
-        f.write(','.join(header) + '\n')
+# Uncomment below only for gridsearch.py (see below - unused now)
+# with open(directory + f'/{NON_TUNED_HYPERPARAMETER_FILENAME}', 'w') as f:
+#         f.write(','.join(header) + '\n')
 
 """
 Here we compute the performance when all sketches use the same hyperparameters, i.e., no tuning per service
@@ -114,40 +161,43 @@ for k,l,th,eta in itertools.product(ks,ls,ths,etas):
     
     df = aggregate_classifications(files)
 
-    if df is not None:  # for non valid combinations of parameters it might return none
+    # Uncomment below only for gridsearch.py (essentially would yield the drop in performance when merging sketches
+    # because the side-effect can be increased false positives when no anomalies are present)
+
+    # if df is not None:  # for non valid combinations of parameters it might return none
         
-        df.to_csv(directory + f'{configlabel}.csv')
+    #     df.to_csv(directory + f'{configlabel}.csv')
         
-        # convert to boolean
-        df['label'] = df['label'].astype(bool)
-        df['predicted'] = df['predicted'].astype(bool)
+    #     df['label'] = df['label'].astype(bool)
+    #     df['predicted'] = df['predicted'].astype(bool)
 
-        f1 = sklearn.metrics.f1_score(df.label.values, df.predicted.values)
-        precision = sklearn.metrics.precision_score(df.label.values, df.predicted.values)
-        recall = sklearn.metrics.recall_score(df.label.values, df.predicted.values)
+    #     f1 = sklearn.metrics.f1_score(df.label.values, df.predicted.values)
+    #     precision = sklearn.metrics.precision_score(df.label.values, df.predicted.values)
+    #     recall = sklearn.metrics.recall_score(df.label.values, df.predicted.values)
 
-        cm = sklearn.metrics.confusion_matrix(df.label.values, df.predicted.values)
+    #     cm = sklearn.metrics.confusion_matrix(df.label.values, df.predicted.values)
         
-        # Handle cases where confusion matrix might not be 2x2
-        if cm.shape == (2, 2):
-            tn, fp, fn, tp = cm.ravel()
-        elif cm.shape == (1, 1):
-            # Only one class present in the data
-            if df.label.values[0] == 0:  # Only negative class
-                tn = cm[0, 0]
-                fp = fn = tp = 0
-            else:  # Only positive class
-                tp = cm[0, 0]
-                tn = fp = fn = 0
-        else:
-            print(f"Unexpected confusion matrix shape: {cm.shape}")
-            continue
+    #     # Handle cases where confusion matrix might not be 2x2
+    #     if cm.shape == (2, 2):
+    #         tn, fp, fn, tp = cm.ravel()
+    #     elif cm.shape == (1, 1):
+    #         # Only one class present in the data
+    #         if df.label.values[0] == 0:  # Only negative class
+    #             tn = cm[0, 0]
+    #             fp = fn = tp = 0
+    #         else:  # Only positive class
+    #             tp = cm[0, 0]
+    #             tn = fp = fn = 0
+    #     else:
+    #         print(f"Unexpected confusion matrix shape: {cm.shape}")
+    #         continue
 
-        fpr = fp / (fp + tn) if (fp + tn) > 0 else 0
+    #     fpr = fp / (fp + tn) if (fp + tn) > 0 else 0
 
-        # append to csv all performance metrics
-        with open(directory + f'/{NON_TUNED_HYPERPARAMETER_FILENAME}', 'a') as f:
-            f.write(f'{k},{l},{th:.1f},{eta},{f1},{precision},{recall},{fpr}\n')
+    #     # append to csv all performance metrics
+    #     with open(directory + f'/{NON_TUNED_HYPERPARAMETER_FILENAME}', 'a') as f:
+    #         f.write(f'{k},{l},{th:.1f},{eta},{f1},{precision},{recall},{fpr}\n')
+        
 
 # Aggregate sketches using best configuration for each service
 try:

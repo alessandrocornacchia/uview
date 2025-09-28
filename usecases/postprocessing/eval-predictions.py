@@ -13,7 +13,7 @@ import copy
 
 savefig = True
 resdir = f'{basedir}/{DATASET_TIMEFRAME}/results/'
-anomalies = f'{basedir}/{DATASET_TIMEFRAME}/faults.csv'
+anomalies = f'{basedir}/{DATASET_TIMEFRAME}/faults_val.csv'
 
 #%% # join all classification results in a single dataframe
 
@@ -30,7 +30,7 @@ if len(num_name_conflicts):
     for i in range(len(faulty_services)):
         for j in range(len(services)):
             if services[j] in faulty_services[i]:
-                print(f"⚠️ Found name {faulty_services[i]} in faults.csv but the service directory in result folder is named {services[j]}.\nUsing name {services[j]}, you are not required to take other actions if you believe they refer to the same service.")
+                print(f"Found name {faulty_services[i]} in faults.csv but the service directory in result folder is named {services[j]}.\nUsing name {services[j]}, you are not required to take other actions if you believe they refer to the same service.")
                 faulty_services[i] = services[j]
                 break
 
@@ -44,7 +44,7 @@ if len(num_name_conflicts):
 dfs = []
 for svc in services:
     for x in os.listdir(f'{resdir}/{svc}'):
-        file  = f'{resdir}/{svc}/{x}/results.csv'
+        file  = f'{resdir}/{svc}/{x}/results_val.csv'
         if os.path.exists(file):
             dfs.append(pd.read_csv(file))
 res = pd.concat(dfs)
@@ -100,6 +100,10 @@ else:
 common_bests = None
 for svc in faulty_services:
     data=res.query(f'service == "{svc}"').sort_values(by='recall')
+    if len(data) == 0:
+        print(f'⚠️ Warning, no data for service {svc}, skipping it.')
+        continue
+
     data['configuration'] = 'k' + data["k"].astype(str) + '_l' + data["l"].astype(str) + '_th' + data["threshold"].astype(str) + '_eta' + data["eta"].astype(str)
 
     plt.figure(figsize=(5,2))
