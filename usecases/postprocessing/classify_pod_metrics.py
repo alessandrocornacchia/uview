@@ -61,6 +61,8 @@ if __name__ == "__main__":
     ids = args.ids
 
 #%%
+
+print("\n============== FDSketch Anomaly Detection ==============\n")
 if save_to_disk is not None:
     directory = f'{save_to_disk}/{SERVICE}/k{k}_l{l}_t{threshold_p}_eta{eta}'
     print('Writing results to: ', directory, '...')
@@ -84,7 +86,13 @@ normalize = True
 nc = 50
 
 df_train = pd.read_csv(TRAIN_FILE, index_col='timestamp', parse_dates=['timestamp'])
-df_validation = pd.read_csv(VALIDATION_FILE, index_col='timestamp', parse_dates=['timestamp'])    
+
+df_validation = None
+try:
+    df_validation = pd.read_csv(VALIDATION_FILE, index_col='timestamp', parse_dates=['timestamp'])    
+except FileNotFoundError:
+    print(f'Validation file {VALIDATION_FILE} not found, skipping validation set', file=logf)
+
 df_test = pd.read_csv(TEST_FILE, index_col='timestamp', parse_dates=['timestamp'])
 
 #df_train = df_train.replace(0, method='ffill')
@@ -122,6 +130,7 @@ if drop:
 # noise_level = 0.01
 # df_train = df_train + np.random.normal(0, noise_level * df_train.mean(), df_train.shape)
 
+df_test_original = df_test.copy()
 
 if normalize:
     mu = df_train.mean()
@@ -135,15 +144,19 @@ if normalize:
     # we don't have an estimate of the standard deviation (it is actually an outlier)
     # therefore we replace it with 1 i.e.,  we don't normalize it
     std.replace([0], 1, inplace=True)
-    df_validation = ((df_validation - mu)/ std).fillna(0)
+    if df_validation:
+        df_validation = ((df_validation - mu)/ std).fillna(0)
     df_test = ((df_test - mu)/ std).fillna(0)
 
 
 #Anomalous intervals
-df_validation, anomalies = label_anomalous_samples(df_validation, anomalies_path, SERVICE)
-df_test, anomalies = label_anomalous_samples(df_test, anomalies_path, SERVICE)
+if df_validation:
+    df_validation, anomalies = label_anomalous_samples(df_validation, anomalies_path, SERVICE)
+
+df_test, _ = label_anomalous_samples(df_test, anomalies_path, SERVICE)
 num_anomalous_metric_samples = len(df_test[df_test['label'] == 1])
-print("Number of anomalies labeled:", num_anomalous_metric_samples)
+if task != "dynamic_sampling":
+    print("Ground-truth | number of anomalous samples:", num_anomalous_metric_samples)
 
 # write to disk the labeled test file
 labeled_file = TEST_FILE.replace('.csv', '_labeled.csv')
@@ -160,7 +173,7 @@ print("Labeled test file written to disk:", labeled_file)
 
 if num_anomalous_metric_samples == 0:
     if task != "dynamic_sampling":
-        print("No anomalies found in the test set, exiting...")
+        print("No anomalies found in the test set")
         # sys.exit(0)
 
 # classifier parameters
@@ -205,33 +218,34 @@ print(f'Classification threshold set to : {threshold}', file=logf)
 
 
 ##### VALIDATION SET #########
-test_scores = []
-classes = []
-elapsed = []
-feature_scores = []
-for _, row in df_validation.iterrows():
+if df_validation:
+    test_scores = []
+    classes = []
+    elapsed = []
+    feature_scores = []
+    for _, row in df_validation.iterrows():
 
-    # Sanity check: NaN and inf values
-    if np.isnan(row).any() or np.isinf(row).any():
-        print(f"❌ {directory}, NaN or inf values found in row: {row.name}")
-        continue
+        # Sanity check: NaN and inf values
+        if np.isnan(row).any() or np.isinf(row).any():
+            print(f"❌ {directory}, NaN or inf values found in row: {row.name}")
+            continue
 
-    start = timer()
-    try:
-        # Sanity: keep only first m feature (prevents error if we added other columns to the test set (e.g., labels) --
-        (c, score, score_vec) = classifier.classify(row[:m], th=threshold, eta=eta)
-    except Exception as e:
-        print(f"❌ {directory}, error during classification:", e)
-        raise e
-    
-    test_scores.append(score)
-    classes.append(c)
-    feature_scores.append(score_vec)
+        start = timer()
+        try:
+            # Sanity: keep only first m feature (prevents error if we added other columns to the test set (e.g., labels) --
+            (c, score, score_vec) = classifier.classify(row[:m], th=threshold, eta=eta)
+        except Exception as e:
+            print(f"❌ {directory}, error during classification:", e)
+            raise e
+        
+        test_scores.append(score)
+        classes.append(c)
+        feature_scores.append(score_vec)
 
-df_validation['score'] = test_scores
-df_validation['predicted'] = classes
-# convert to int 0,1
-df_validation['predicted'] = df_validation['predicted'].astype(int)
+    df_validation['score'] = test_scores
+    df_validation['predicted'] = classes
+    # convert to int 0,1
+    df_validation['predicted'] = df_validation['predicted'].astype(int)
 
 
 ####### TEST SET ########
@@ -268,51 +282,50 @@ df_test['predicted'] = classes
 # convert to int 0,1
 df_test['predicted'] = df_test['predicted'].astype(int)
 
+if save_to_disk is not None:
+    df_test[['label', 'predicted', 'score']].to_csv(f'{directory}/classification.csv')
 
-if task != "dynamic_sampling":
-    if save_to_disk is not None:
-        df_test[['label', 'predicted', 'score']].to_csv(f'{directory}/classification.csv')
 
-    print('Average inference time: %f [ms]' % (np.mean(elapsed) * 1000), file=logf)
+print('Average inference time: %f [ms]' % (np.mean(elapsed) * 1000), file=logf)
 
-    plot_score_distribution(
-        {'key': 'training', 'values': scores}, 
-        {'key': 'test', 'values': test_scores},
-        f=directory + '/score_distribution' if save_to_disk is not None else None)
+plot_score_distribution(
+    {'key': 'training', 'values': scores}, 
+    {'key': 'test', 'values': test_scores},
+    f=directory + '/score_distribution' if save_to_disk is not None else None)
 
-    #%%
-    # plot feature score
-    #from_ = anomalies[0][0]
-    #to_ = anomalies[0][1]
-    import matplotlib.dates as mdates
-    ascoredf = pd.DataFrame(feature_scores)
 
-    top10_metrics = pd.DataFrame(
-        ascoredf.abs().max().sort_values(ascending=False).head(3), 
-        columns=['score'])
+# plot feature score
+#from_ = anomalies[0][0]
+#to_ = anomalies[0][1]
+import matplotlib.dates as mdates
+ascoredf = pd.DataFrame(feature_scores)
 
-    top10_metrics['desc'] = col_name_to_metric(top10_metrics.index.values, COL_DESC_FILE)
+top10_metrics = pd.DataFrame(
+    ascoredf.abs().max().sort_values(ascending=False).head(3), 
+    columns=['score'])
 
-    #leg = ['kube_pod_status_phase', 'container_file_descriptors', 'container_sockets']
-    fig = plt.figure(figsize=(3,1.5), dpi=300)
-    ascoredf[top10_metrics.index.values].abs().plot.line(ax=fig.gca())
-    #plt.gca().get_legend().remove()
-    #plt.title('Top-10 absolute scores')
-    plt.legend()
-    #plt.legend(leg, ncol=3, bbox_to_anchor=(0.5, 1.), fontsize=6)
-    #plt.legend(ncol=5, loc='upper center', bbox_to_anchor=(0.5, -0.2))
-    # I want to reduce number of datetime ticks on x axis, only 3
+top10_metrics['desc'] = col_name_to_metric(top10_metrics.index.values, COL_DESC_FILE)
 
-    plt.ylabel('Anomaly score')
-    plt.xlabel('Time of Day')
-    plt.xlim(df_test.index[0], df_test.index[-1])
+#leg = ['kube_pod_status_phase', 'container_file_descriptors', 'container_sockets']
+fig = plt.figure(figsize=(3,1.5), dpi=300)
+ascoredf[top10_metrics.index.values].abs().plot.line(ax=fig.gca())
+#plt.gca().get_legend().remove()
+#plt.title('Top-10 absolute scores')
+plt.legend()
+#plt.legend(leg, ncol=3, bbox_to_anchor=(0.5, 1.), fontsize=6)
+#plt.legend(ncol=5, loc='upper center', bbox_to_anchor=(0.5, -0.2))
+# I want to reduce number of datetime ticks on x axis, only 3
 
+plt.ylabel('Anomaly score')
+plt.xlabel('Time of Day')
+plt.xlim(df_test.index[0], df_test.index[-1])
+
+plt.show()
+if save_to_disk is not None:
+    mysavefig(f'{directory}/top_metrics', bbox_inches='tight', verbose=False)
+    top10_metrics.to_csv(f'{directory}/top10_metrics.csv')
+else:
     plt.show()
-    if save_to_disk is not None:
-        mysavefig(f'{directory}/top_metrics', bbox_inches='tight', verbose=False)
-        top10_metrics.to_csv(f'{directory}/top10_metrics.csv')
-    else:
-        plt.show()
 
     #%%
     # PR curve
@@ -369,27 +382,28 @@ if task != "dynamic_sampling":
             ]),file=fres)
 
 
-    f1 = f1_score(df_validation.label.values, df_validation.predicted.values)
-    precision = precision_score(df_validation.label.values, df_validation.predicted.values)
-    recall = recall_score(df_validation.label.values, df_validation.predicted.values, zero_division=np.nan)
-    accuracy = accuracy_score(df_validation.label.values, df_validation.predicted.values)
-    tn, fp, fn, tp = confusion_matrix(df_validation.label.values, df_validation.predicted.values, labels=[0, 1]).ravel()
-    fpr = fp / (fp + tn)
+    if df_validation:
+        f1 = f1_score(df_validation.label.values, df_validation.predicted.values)
+        precision = precision_score(df_validation.label.values, df_validation.predicted.values)
+        recall = recall_score(df_validation.label.values, df_validation.predicted.values, zero_division=np.nan)
+        accuracy = accuracy_score(df_validation.label.values, df_validation.predicted.values)
+        tn, fp, fn, tp = confusion_matrix(df_validation.label.values, df_validation.predicted.values, labels=[0, 1]).ravel()
+        fpr = fp / (fp + tn)
 
-    with open(f'{directory}/results_val.csv', 'w') as fres:
-        print('k,l,threshold,eta,service,f1,precision,recall,accuracy,fpr', file=fres)
-        print(','.join([str(x) for x in [
-                k,
-                l,
-                threshold_p,
-                eta,
-                SERVICE,
-                f1,
-                precision,
-                recall,
-                accuracy,
-                fpr]
-            ]),file=fres)
+        with open(f'{directory}/results_val.csv', 'w') as fres:
+            print('k,l,threshold,eta,service,f1,precision,recall,accuracy,fpr', file=fres)
+            print(','.join([str(x) for x in [
+                    k,
+                    l,
+                    threshold_p,
+                    eta,
+                    SERVICE,
+                    f1,
+                    precision,
+                    recall,
+                    accuracy,
+                    fpr]
+                ]),file=fres)
 
 
 
@@ -425,68 +439,96 @@ if task == 'plot_metrics':
     ###### 
 
 
-#%% dynamic frequency sampling
+
+####
+# dynamic frequency sampling
 if task == 'dynamic_sampling':
     
+    print(f"==> Dynamic sampling with threshold {threshold}")
+
     value_cols = []
     for x in df_test.columns:
         if 'value' in x:
             value_cols.append(x)
 
-    df = df_test.copy()
+    # work with original (unnormalized) data for evaluation (here we already sampled)
+    df = df_test_original.copy()
+
+    # add predictions and initialize sampled column
+    df['predicted'] = df_test['predicted']
     df['sampled'] = False
 
     # every 30 seconds we always sample with a baseline
     idx = df.resample('30s', closed='left', label='left').first().index
     df.loc[idx, 'sampled'] = True
+    print("==> Num baseline samples", df.loc[idx,'sampled'].sum())
 
     #baseline = df.loc[idx,:]
     #baseline.plot.line(y='value_40', style='.-')
 
     # here is the sampling logic
-    df.loc[df['predicted'], 'sampled'] = True
+    print("==> Num anomalies found", df['predicted'].sum())
+
+    df.loc[df['predicted']==1, 'sampled'] = True
 
     # here we discard samples when not predicted, so df contains result after sketch
     df.loc[df['sampled'] == False, value_cols] = np.nan
-    df = df.fillna(method='bfill')
+    df = df.bfill()
+
+    print("==> Num sampled", df['sampled'].sum())
     
     # plot sampled version of the signal
     #df.plot.line(y='value_40', style='.-')
     #plt.show()
 
-    #%% 
+    #
     # should generalize this to all signals and plot the average vs 
     # the bandwidth that we would use for different thresholds
     from scipy import signal
 
     ratios = []
     num_samples = []
+    sampled_metrics = []
+
     for v in value_cols:
         
-        sig_sampled = df.loc[:'2023-12-04 10:56:00+01:00',v].to_numpy()
-        sig = df_test.loc[:'2023-12-04 10:56:00+01:00',v].to_numpy()
+        # sig_sampled = df.loc[:'2023-12-04 10:56:00+01:00',v].to_numpy()
+        sig_sampled = df[v].to_numpy()
+        # sig = df_test.loc[:'2023-12-04 10:56:00+01:00',v].to_numpy()
+        sig = df_test_original[v].to_numpy()
 
         corr = signal.correlate(sig_sampled, sig)
         autocorr = signal.correlate(sig, sig)
         lags = signal.correlation_lags(len(sig), len(sig_sampled))
         lag0 = np.where(lags == 0)[0]
-        ratio =  corr[lag0] / autocorr[lag0]
-        ratios.append(ratio[0])
+        
+        if autocorr[lag0] != 0:
+            # autocorr[lag0] is zero iff sig is all zero, in this case discard
+            ratio =  corr[lag0] / autocorr[lag0]
+            ratios.append(ratio[0])
+            sampled_metrics.append(v)
 
         # this is equal for all metrics
-        num_samples.append(df.loc[:'2023-12-04 10:56:00+01:00','sampled'].sum())
+        # num_samples.append(df.loc[:'2023-12-04 10:56:00+01:00','sampled'].sum())
 
     # directory_s = f'{save_to_disk}/{SERVICE}/k{k}_l{l}/'
     # if not os.path.exists(directory_s):
     #     os.makedirs(directory_s)
     # print('Writing to ', directory_s)
+
+
     res = pd.DataFrame({
         'correlations': ratios,
-        'num_samples': num_samples,
-        'metric': value_cols,
-        'threshold': threshold_p})
+        'metric': sampled_metrics,
+        })
+    # add number of samples taken and threshold
+    res["num_samples"] = df['sampled'].sum()
+    res['threshold'] = threshold_p
+
     res.dropna(inplace=True)
     res.to_csv(f'{directory}/ratios-threshold-{threshold_p:.1f}.csv')
+
+    print(f"==> Avg correlation {np.mean(res['correlations']):.3f} +- {np.std(res['correlations']):.3f}")
 
     #%% plot sampled values
     #df.loc[df['sampled'], 'value_65'].plot.line(ls='-', marker='o')

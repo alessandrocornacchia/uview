@@ -164,9 +164,9 @@ for k,l,th,eta in itertools.product(ks,ls,ths,etas):
     # Uncomment below only for gridsearch.py (essentially would yield the drop in performance when merging sketches
     # because the side-effect can be increased false positives when no anomalies are present)
 
-    # if df is not None:  # for non valid combinations of parameters it might return none
+    if df is not None:  # for non valid combinations of parameters it might return none
         
-    #     df.to_csv(directory + f'{configlabel}.csv')
+        df.to_csv(directory + f'{configlabel}.csv')
         
     #     df['label'] = df['label'].astype(bool)
     #     df['predicted'] = df['predicted'].astype(bool)

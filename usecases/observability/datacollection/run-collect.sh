@@ -101,6 +101,9 @@ echo "> Frontend service: $FRONTEND_SVC_NAME"
 # downlaod traces and produce sampled versions
 python ./jaeger_traces.py --jaeger-endpoint "$JAEGER" --service "$FRONTEND_SVC_NAME" --end "$END_TIME_TZ" --start "$START_TIME_TZ" -D $TRACES_DIR -y download
 
+# also downlaod traces in x-trace format (for compatibility with other tools)
+python ./jaeger_traces.py --jaeger-endpoint "$JAEGER" --service "$FRONTEND_SVC_NAME" --end "$END_TIME_TZ" --start "$START_TIME_TZ" -D $TRACES_DIR --format "x-trace" -y download
+
 if [ $? -ne 0 ] ; then
     echo "❌ Error downloading traces from Jaeger. Aborting."
     exit 1

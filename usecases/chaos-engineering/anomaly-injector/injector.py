@@ -135,67 +135,86 @@ def inject(containers, config_yaml, dry_run=False, output=None, client=None):
     # uniform distribution (not so realistic..)
     # num_targets = random.randint(1, len(containers))
     
-    config = config_yaml['stressors']
+    config = config_yaml.get('stressors', None)
 
-    # geometric distribution 
-    p = 3 / len(containers)
-    num_targets = min(np.random.geometric(p=p), len(containers))
+    if config is not None:
+        # we have stressors defined in the configuration file, let's extract num_types at random
+        logging.info(f"Available stressors from configuration file: {', '.join(config.keys())}")
+        # geometric distribution 
+        p = 3 / len(containers)
+        num_targets = min(np.random.geometric(p=p), len(containers))
 
-    logging.info('====== # of targets: ' + str(num_targets) + ' =======')
-    targets = set()
-    i = 0
-    while i < num_targets:
-        # here choose the containers at random with uniform distribution
-        target = random.randint(0, len(containers) - 1)
-        if target not in targets:
-            targets.add(target)
-            i += 1
-    logging.info("Selected targets are: " + ",".join([ containers[t] for t in targets]))
-
-    for i in targets:
-        # number of anomaly types to inject from those available in the configuration
-        num_types = random.randint(1, len(config.keys()))
-        logging.info(f'[{containers[i]}] # of anomaly types to inject: ' + str(num_types))
-        types = set()
+        logging.info('====== # of targets: ' + str(num_targets) + ' =======')
+        targets = set()
+        i = 0
+        while i < num_targets:
+            # here choose the containers at random with uniform distribution
+            target = random.randint(0, len(containers) - 1)
+            if target not in targets:
+                targets.add(target)
+                i += 1
+        logging.info("Selected targets are: " + ",".join([ containers[t] for t in targets]))
+    
+    else:
+        # otherwise we cannot inject those stressors, we can only inject other types of anomalies
+        # in this case we look for redis-cart container only
+        logging.info("No stressors defined in the configuration file. Will inject only non-stress anomalies.")
+        for i in range(len(containers)):
+            if 'redis' in containers[i].lower():
+                targets = {i}
+                break
         
-        # select num_types at random from the pool of available anomalies
-        j = 0
-        while j < num_types:
-            # select a random anomaly
-            k = random.randint(0, len(config.keys()) - 1)
-            anomaly_key = list(config.keys())[k]
+
+    
+    for i in targets: # iterate over the selected targets
+        
+        if config is not None: 
+            # if config is not None means we have stressors defined in the configuration file, let's extract
+            # based on stressors defined in the configuration file (unless the target is redis-cart, in which case later
+            # below we will still inject redis anomalies)
+
+            # number of anomaly types to inject from those available in the configuration
+            num_types = random.randint(1, len(config.keys()))
+            logging.info(f'[{containers[i]}] # of anomaly types to inject: ' + str(num_types))
+            types = set()
             
-            # add it if not already selected
-            if anomaly_key not in types:
-                types.add(anomaly_key)
-                j += 1
-        logging.info(f"Selected anomalies for {containers[i]}: " + ','.join(types))
-        
+            # select num_types at random from the pool of available anomalies
+            j = 0
+            while j < num_types:
+                # select a random anomaly
+                k = random.randint(0, len(config.keys()) - 1)
+                anomaly_key = list(config.keys())[k]
+                
+                # add it if not already selected
+                if anomaly_key not in types:
+                    types.add(anomaly_key)
+                    j += 1
+            logging.info(f"Selected anomalies for {containers[i]}: " + ','.join(types))
+        else:
+            # otherwise we cannot inject those stressors, we can only inject other types of anomalies
+            # in this case redis anomalies only
+            num_types = 1
+            types = {'redis'}
+
         durations = []
         timestamp_start = None
 
+        # iterate over the selected anomaly types
         for anomaly_key in types:
-
-            # compute duration (considering random_min_duration if specified)
-            duration = compute_duration(
-                int(config[anomaly_key]["duration"]), 
-                config[anomaly_key].get("random_min_duration", None)
-            )
-            
-            durations.append(duration)
 
             if client is not None:
                 
                 # Kubernetes + Chaos Mesh
                 microservice = containers[i]
 
+                # 
                 if microservice == "redis-cart":
                     # for redis we use app level anomalies
                     
                     redis_anomalies = config_yaml.get('redis', None)
 
                     if redis_anomalies is not None:
-                        
+
                         if "duration" in redis_anomalies:    
                             
                             duration = compute_duration(
@@ -205,27 +224,39 @@ def inject(containers, config_yaml, dry_run=False, output=None, client=None):
 
                         client["Redis"].flush_redis_cache(microservice, duration) 
                     
-                    continue
+                else:
+                 
+                    # compute duration (considering random_min_duration if specified)
+                    duration = compute_duration(
+                        int(config[anomaly_key]["duration"]), 
+                        config[anomaly_key].get("random_min_duration", None)
+                    )                
+                    duration_str = str(duration) + "s"
+                    
+                    if anomaly_key == "cpu":
+                        workers = config[anomaly_key]["ncpu"]
+                        load = config[anomaly_key].get("load", 100)
+                        if not dry_run:
+                            client["ChaosMesh"].inject_cpu_stress(microservice, duration_str, workers, load=load)
+                    elif anomaly_key == "mem_capacity":
+                        workers = config[anomaly_key]["threads"]
+                        size = config[anomaly_key]["size"]
+                        if not dry_run:
+                            client["ChaosMesh"].inject_memory_stress(microservice, duration_str, workers, size)
 
-                logging.info(f"Injecting {anomaly_key} in {containers[i]} using Chaos Mesh...")
-                
-                
-                duration_str = str(duration) + "s"
-                
-                if anomaly_key == "cpu":
-                    workers = config[anomaly_key]["ncpu"]
-                    load = config[anomaly_key].get("load", 100)
-                    if not dry_run:
-                        client["ChaosMesh"].inject_cpu_stress(microservice, duration_str, workers, load=load)
-                elif anomaly_key == "mem_capacity":
-                    workers = config[anomaly_key]["threads"]
-                    size = config[anomaly_key]["size"]
-                    if not dry_run:
-                        client["ChaosMesh"].inject_memory_stress(microservice, duration_str, workers, size)
-                
+                logging.info(f"Injecting {anomaly_key} in {containers[i]} using Chaos Mesh...")                
+    
             else:
                 
                 # Docker Compose + FIRM
+
+                # compute duration (considering random_min_duration if specified)
+                duration = compute_duration(
+                    int(config[anomaly_key]["duration"]), 
+                    config[anomaly_key].get("random_min_duration", None)
+                )                
+                duration_str = str(duration) + "s"
+
                 
                 # command = 'ssh '+username+pswd+'@' + nodes[i] + ' "cd ' + location + '; '
                 command = 'docker exec ' + 'docker-' + containers[i] + '-1' + ' /bin/sh -c "cd ' + location + ' ; '
@@ -264,6 +295,7 @@ def inject(containers, config_yaml, dry_run=False, output=None, client=None):
                 # scmd = shlex.split(command)
                 # print(scmd)
             
+            durations.append(duration)
             timestamp_start = datetime.datetime.now()
             
             # Write to file

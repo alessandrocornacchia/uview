@@ -59,10 +59,16 @@ Ths=(99 99.9)
 Etas=(0 0.1 0.01)
 
 
-Ls=(5 8 10)
-Ks=(1 3 5)
-Ths=(99 99.9)
-Etas=(0 0.1 0.01)
+# Ls=(5 8 10)
+# Ks=(1 3 5)
+# Ths=(99 99.9)
+# Etas=(0 0.1 0.01)
+
+Ls=(5 10 15)
+Ks=(1 2 3 4 5 8)
+Ths=(95 99 99.9)
+Etas=(0 0.01 0.1)
+
 
 if [ -z "$CONDA_PREFIX" ]; then
     echo "Activate conda environment first!"
@@ -253,6 +259,7 @@ case $1 in
         tracing_hook
         ;;
     analysis)
+        preprocess_datasets
         sketch_analysis
         hypertuning
         tracing_hook

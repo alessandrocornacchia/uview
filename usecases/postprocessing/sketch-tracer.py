@@ -24,7 +24,7 @@ def sketch_sample(LUT, x):
 
 savefig = True
 
-resdir = f'{basedir}/{DATASET_TIMEFRAME}/results'
+resdir = f'{basedir}/{EXPERIMENT}/results'
 include_head = False
 
 
@@ -48,7 +48,7 @@ sketch_classifications.append('best_config.csv')
 # Read traces and sample them according to the LUT: i.e., if previous sample in LUT is anomalous, 
 # then sample trace, otherwise resort to head based sampling
 # Automatically detect frontend trace file
-traces_dir = f'{basedir}/{DATASET_TIMEFRAME}/traces'
+traces_dir = f'{basedir}/{EXPERIMENT}/traces'
 frontend_files = [f for f in os.listdir(traces_dir) if 'frontend' in f.lower() and f.endswith('.csv.gz')]
 
 
@@ -65,8 +65,8 @@ print(f"Frontend service name: {frontend}")
 
 
 
-FILE = f'{basedir}/{DATASET_TIMEFRAME}/traces/{frontend}.csv.gz'
-anomalies_path = f"{basedir}/{DATASET_TIMEFRAME}/faults.csv"
+FILE = f'{basedir}/{EXPERIMENT}/traces/{frontend}.csv.gz'
+anomalies_path = f"{basedir}/{EXPERIMENT}/faults.csv"
 
 print(f'==> Reading traces from {FILE}')
 
@@ -144,10 +144,10 @@ for p in percentage:
         print(f'==> Reading head sampled traces with percentage {p:.1f}x')
         # read head sampled traces with percentage p
         headdf = load_traces(
-            f'{basedir}/{DATASET_TIMEFRAME}/traces/{frontend}_sampling_{p:.1f}x.csv.gz', 
+            f'{basedir}/{EXPERIMENT}/traces/{frontend}_sampling_{p:.1f}x.csv.gz', 
         )
     except FileNotFoundError:
-        print(f'File not found: {basedir}/{DATASET_TIMEFRAME}/traces/{frontend}_sampling_{p:.1f}x.csv.gz. Skipping...')
+        print(f'File not found: {basedir}/{EXPERIMENT}/traces/{frontend}_sampling_{p:.1f}x.csv.gz. Skipping...')
         continue
 
     headdf['startTime'] = pd.to_datetime(headdf['startTime'], unit='us', utc=True).dt.tz_convert('Asia/Riyadh')
@@ -169,8 +169,8 @@ for p in percentage:
 print(f'==> Final sampled traces:')
 print(traces.head())
 # save to CSV
-print(f'==> Saving sampled traces to {basedir}/{DATASET_TIMEFRAME}/traces/{frontend}_sketch_sampled.csv.gz')
+print(f'==> Saving sampled traces to {basedir}/{EXPERIMENT}/traces/{frontend}_sketch_sampled.csv.gz')
 traces.to_csv(
-    f'{basedir}/{DATASET_TIMEFRAME}/traces/{frontend}_sketch_sampled.csv.gz',
+    f'{basedir}/{EXPERIMENT}/traces/{frontend}_sketch_sampled.csv.gz',
     compression='gzip'
 )

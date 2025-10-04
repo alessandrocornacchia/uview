@@ -12,8 +12,8 @@ from globals import *
 import copy
 
 savefig = True
-resdir = f'{basedir}/{DATASET_TIMEFRAME}/results/'
-anomalies = f'{basedir}/{DATASET_TIMEFRAME}/faults_val.csv'
+resdir = f'{basedir}/{EXPERIMENT}/results/'
+anomalies = f'{basedir}/{EXPERIMENT}/faults_val.csv'
 
 #%% # join all classification results in a single dataframe
 

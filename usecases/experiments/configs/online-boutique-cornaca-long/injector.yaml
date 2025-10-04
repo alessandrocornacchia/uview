@@ -33,7 +33,11 @@ anomalies:
 
     mem_capacity:
       threads: 1
-      size: "50%"
+      size: "70%"
       duration: 30
       random_min_duration: 5  # 0 to disable
 
+  redis:
+    # duration is in seconds
+    duration: 5
+    random_min_duration: 0

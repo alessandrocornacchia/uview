@@ -42,8 +42,8 @@ legend = False
 experiments = {
     # 'all' : '14Sept0950',
     # 'DSBHotel' : Path(os.getenv('HOME', '/home/cornaca') + '/uview/usecases/experiments/DSBHotel').absolute(),
-    # 'OnlineBoutique' : Path(os.getenv('HOME', '/home/cornaca') + '/uview/usecases/experiments/online-boutique').absolute(),
-    'OnlineBoutiqueCPU' : Path(os.getenv('HOME', '/home/cornaca') + '/uview/usecases/experiments/online-boutique-cpu-det-validation').absolute()
+    'OnlineBoutique' : Path(os.getenv('HOME', '/home/cornaca') + '/uview/usecases/experiments/online-boutique').absolute(),
+    # 'OnlineBoutiqueCPU' : Path(os.getenv('HOME', '/home/cornaca') + '/uview/usecases/experiments/online-boutique-cpu-det-validation').absolute()
     # 'all' : Path(os.getenv('HOME', '/home/cornaca') + '/uview/usecases/experiments/NSDI26').absolute()
     # 'all' : Path(os.getenv('HOME', '/home/cornaca') + '/uview/usecases/experiments/NSDI26').absolute()
     # 'cpu' :         'VAE-SockShop-CPU',

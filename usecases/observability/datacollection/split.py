@@ -46,7 +46,8 @@ if os.path.exists(f'{datasetdir}/{experiment_id}/faults.csv'):
     
     df_faults_validation.to_csv(f'{datasetdir}/{experiment_id}/faults_val.csv', index=False)
     # df_faults_test.to_csv(f'{datasetdir}/{experiment_id}/faults_test.csv', index=False)
-    print(f'Wrote {len(df_faults_validation['start'].unique())} faults (overall) to {datasetdir}/{experiment_id}/faults_val.csv')
+    n_faults_in_val = len(df_faults_validation["start"].unique())
+    print(f'Wrote {n_faults_in_val} faults (overall) to {datasetdir}/{experiment_id}/faults_val.csv')
     # print(f'Wrote {len(df_faults_test)} faults to {datasetdir}/{experiment_id}/faults_test.csv')
 
 #%% split metrics datasets into train and test sets

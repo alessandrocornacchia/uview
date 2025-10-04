@@ -15,7 +15,7 @@ import datetime
 import click
 
 
-def parse_timeframe(start, end, duration):
+def parse_timeframe(start, end, duration=None):
     if duration:
             if start:
                 start_time = parse_datetime(start)
@@ -42,17 +42,21 @@ def parse_timeframe(start, end, duration):
     print(f'==> Timeframe: {start_time} - {end_time}')
     return start_time, end_time
 
+# define available formats with an enum
+class TraceFormat:
+    OTEL = 'otel'
+    X_TRACE = 'x-trace'
+    CSV = 'csv'
 
-
-def stream_traces(f, out, compression=True, debug=False, overwrite=False):
+def stream_traces(f, out, compression=True, debug=False, overwrite=False, format=TraceFormat.CSV):
     """
     Stream traces from Jaeger API and write to CSV file. If debug is true, also return 
     list of traces. It implements a caching mechanism. For a given directory, it keeps
     track of which traceIDs have already been collected from previous services and
     skips them.
 
-        f : file descriptor pointing to Jaeger endpoint or file with json
-        out : output file
+        f : file descriptor pointing to socket to Jaeger endpoint or file with json
+        out : output file to write on disk
     """
     
     def openf(f, compression):
@@ -73,21 +77,42 @@ def stream_traces(f, out, compression=True, debug=False, overwrite=False):
         if not click.confirm(f'File {out} already exists. Overwrite?', default = True, show_default=True):
             print(f'\r==> 0 new written traces to {out}', end='', flush=True)
             return
+        
+    jsondir = os.path.dirname(out) + f'/individual/{format}'
+    
+    o = None
+    if format != TraceFormat.CSV:
+        # create directory "individual" in folder of out file
+        if not os.path.exists(jsondir):
+            os.makedirs(jsondir)
+    else:
+        # when is CSV we want single file for all traces, eventually compressed. Open file with openf
+        o = openf(out, compression)
+    
 
-#    minStartTime, maxStartTime = None, None    
-    with openf(out, compression) as o:
-        w = csv.writer(o)
-        #w.writerow(row.keys())
-        traces = ijson.items(f, 'data.item')
-        i = 0
-        tot = 0
-        ret = []
-        for t in traces:
-            tot += 1
-            i += 1
-            if i%100==0:
-                # update progress bar
-                print(f'\r==> {i} written traces to {out}', end='', flush=True)
+    # stream traces from f using ijson and iterate over them
+    traces = ijson.items(f, 'data.item')
+    i = 0
+    tot = 0
+    ret = []
+    
+    for t in traces:
+        tot += 1
+        i += 1
+        if i%100==0:
+            # update progress bar
+            print(f'\r==> {i} written traces to {out}', end='', flush=True)
+        
+        if format == TraceFormat.CSV and o is not None:
+            # open a csv row writer 
+            try:
+                w = csv.writer(o)
+            except Exception as e:
+                print(f'Error opening csv writer: {e}')
+                o.close()
+                sys.exit(1)
+            
+            # parse the json trace object
             spans = t['spans']
             endTrace = max([s['startTime'] + s['duration'] for s in spans])
             startTrace = min([s['startTime'] for s in spans])
@@ -116,16 +141,165 @@ def stream_traces(f, out, compression=True, debug=False, overwrite=False):
             w.writerow(row.values())
             if debug:
                 ret.append(copy.copy(row))
+        else:
 
-    
+            # in this case we want json traces
+            if format == TraceFormat.X_TRACE:
+                # convert to x-trace format
+                formatted_trace = convert_otel_to_xtrace(t)
+            else:
+                formatted_trace = t
+            
+            # create json of this trace
+            with open(f"{jsondir}/{t['traceID']}.json", "w") as of:
+                json.dump(formatted_trace, of, indent=2)
+
+            if debug:
+                ret.append(t)
+        
     print(f'\r==> {i}/{tot} written traces to {out}', end='', flush=True)
 
-    with open(os.path.dirname(out) + '/header.csv', 'w') as ff:
-        w = csv.writer(ff)
-        w.writerow(row.keys())
-
+    if format == TraceFormat.CSV:
+        o.close()
+        with open(os.path.dirname(out) + '/header.csv', 'w') as ff:
+            w = csv.writer(ff)
+            w.writerow(row.keys())
+    
     if debug:
        return ret
+
+
+
+def find_root_span(trace_data):
+    """
+    Find the root span in an OpenTelemetry trace.
+    
+    A root span is identified by:
+    1. No references array or empty references
+    2. Warning about invalid parent span IDs
+    3. References a parent span ID that doesn't exist in the trace
+    
+    Args:
+        trace_data (dict): The trace JSON data
+        
+    Returns:
+        dict: The root span, or None if not found
+    """
+    spans = trace_data.get('spans', [])
+
+    root_spans = []
+    
+    # Create a set of all span IDs in the trace for quick lookup
+    existing_span_ids = {span['spanID'] for span in spans}
+    
+    for span in spans:
+        # Method 1: No references at all
+        references = span.get('references', [])
+        if not references:
+            root_spans.append(span)
+        
+        # Method 2: Has warnings about invalid parent span IDs
+        warnings = span.get('warnings', [])
+        if warnings:
+            for warning in warnings:
+                if 'invalid parent span' in warning.lower():
+                    root_spans.append(span)
+        
+        # Method 3: References a parent span that doesn't exist in the trace
+        parent_span_ids = [
+            ref['spanID'] for ref in references 
+            if ref.get('refType') == 'CHILD_OF'
+        ]
+        
+        for parent_id in parent_span_ids:
+            if parent_id not in existing_span_ids:
+                root_spans.append(span)
+    
+    return root_spans
+
+
+
+def convert_otel_to_xtrace(otel_trace):
+    """
+    Convert OTEL Jaeger trace format to X-Trace format for graph construction.
+    Extracts span relationships and essential timing information.
+    
+    Args:
+        otel_trace: Dictionary containing OTEL trace data
+        
+    Returns:
+        Dictionary in X-Trace format with reports list
+    """
+    
+    # Create mapping from spanID to span data
+    span_map = {}
+    for span in otel_trace['spans']:
+        span_map[span['spanID']] = span
+    
+
+    # these are root events
+    root_spans = find_root_span(otel_trace)
+    if len(root_spans)==0:
+        raise ValueError("No root span found in the trace")
+    
+    # Convert spans to X-Trace reports
+    reports = []
+    
+    for span in otel_trace['spans']:
+        report = {
+            "TaskID": otel_trace['traceID'],
+            "EventID": span['spanID'],
+            "Label": span['operationName'],
+            "Agent": span["processID"],  # Use processID as Agent (this is the microservice name in OTEL format)
+# Source": "",  # Optional: could be filled with more detailed info if available from Otel. In X-Trace this is typically the source code location            
+            "Title": "X-Trace Task",
+            "Timestamp": span['startTime'] // 1000000,  # Convert microseconds to milliseconds
+            "HRT": span['startTime'],  # High resolution timestamp
+            "duration": span['duration']  # Add duration for convenience
+        }
+        
+        # Extract service name from processID
+        if span['processID'] in otel_trace['processes']:
+            # this is the microservice name
+            report["Host"] = otel_trace['processes'][span['processID']]['serviceName']
+            report["ProcessName"] = otel_trace['processes'][span['processID']]['serviceName']
+        
+        # if this is one of the root spans, set ParentEventID to 0 to identify (this is expected format by X-Trace)
+        if span in root_spans:
+            report["ParentEventID"] = ["0"]
+        else:
+            # Extract parent-child relationships
+            parent_event_ids = []
+            if 'references' in span and span['references']:
+                for ref in span['references']:
+                    if ref['refType'] == 'CHILD_OF':
+                        parent_event_ids.append(ref['spanID'])
+        
+            if parent_event_ids:
+                report["ParentEventID"] = parent_event_ids
+
+        # Extract error information from tags
+        hasErrors = False
+        for tag in span.get('tags', []):
+            if tag['key'] == 'error' and bool(tag['value']):
+                hasErrors = True
+                break
+        if hasErrors:
+            if "Tag" in report:
+                if "Error" not in report["Tag"]:
+                    report["Tag"].append("Error")
+            else:
+                report["Tag"] = ["Error"]
+
+        reports.append(report)
+    
+    # Sort reports by timestamp to maintain chronological order
+    reports.sort(key=lambda x: x['HRT'])
+    
+    return [{
+        "id": otel_trace['traceID'],
+        "reports": reports
+    }]
 
 
 def get_available_services(jaeger_endpoint):

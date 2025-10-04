@@ -49,6 +49,7 @@ class KubernetesRedisInjector:
             return False
         return True
 
+
     def flush_redis_cache(self, service_name: str, duration_seconds : Optional[int] = 0, operation_name: Optional[str] = None) -> bool:
         """
         Execute FLUSHALL command on Redis to clear all data.
@@ -68,23 +69,60 @@ class KubernetesRedisInjector:
         if not self._check_redis_service_exists(service_name):
             return False
 
-        # Execute FLUSHALL command
-        command = f"kubectl exec -it -n {self.namespace} deployment/{service_name} -- redis-cli FLUSHALL"
         logging.info(f"Executing FLUSHALL on Redis service '{service_name}' in namespace '{self.namespace}'...")
-        
-        success, output = self._run_command(command)
-        
-        if success:
-            logging.info(f"✅ Successfully executed FLUSHALL on {service_name}")
-            logging.info(f"Redis response: {output.strip()}")
-            # Track the operation
-            self.active_operations[operation_name] = service_name
-            return True
-        else:
-            logging.error(f"❌ Failed to execute FLUSHALL on {service_name}")
-            logging.error(f"Error: {output}")
-            return False
 
+        # Keep executing FLUSHALL command if duration is set
+        if duration_seconds and duration_seconds > 0:
+            start_time = time.time()
+            while (time.time() - start_time) < duration_seconds: 
+                command = f"kubectl exec -it -n {self.namespace} deployment/{service_name} -- redis-cli FLUSHALL"
+                success, output = self._run_command(command)
+                time.sleep(0.05)
+        else:
+            # one-off execution
+            command = f"kubectl exec -it -n {self.namespace} deployment/{service_name} -- redis-cli FLUSHALL"
+            success, output = self._run_command(command)
+            
+        # success if we arrive here
+        logging.info(f"✅ Successfully executed FLUSHALL on {service_name} for {duration_seconds if duration_seconds else 'one-off'} seconds")
+        logging.info(f"Redis response: {output.strip()}")
+        
+        # Track the operation
+        self.active_operations[operation_name] = service_name
+        
+        return True
+        
+    
+    
+    def disable_caching_memory_limit(self, service_name: str, duration_seconds: int):
+        """
+        Disable caching by setting memory limit to minimum, forcing immediate eviction
+        """
+        
+        # Store original memory settings
+        success, original_memory = self.execute_redis_command(service_name, "CONFIG GET maxmemory")
+        success, original_policy = self.execute_redis_command(service_name, "CONFIG GET maxmemory-policy")
+        
+        try:
+            # Set minimal memory limit and aggressive eviction
+            self.execute_redis_command(service_name, "CONFIG SET maxmemory 1")
+            self.execute_redis_command(service_name, "CONFIG SET maxmemory-policy allkeys-lru")
+            
+            logging.info(f"Disabled caching for {duration_seconds} seconds using memory limit")
+            time.sleep(duration_seconds)
+        finally:
+            self.execute_redis_command(
+                service_name, 
+                f"CONFIG SET maxmemory {original_memory.split()[1] if original_memory else '1gb'}"
+            )
+            self.execute_redis_command(
+                service_name, 
+                f"CONFIG SET maxmemory-policy {original_policy.split()[1] if original_policy else 'noeviction'}"
+            )            
+            logging.info("Restored original memory settings")
+
+
+    
     def execute_redis_command(self, service_name: str, redis_command: str, 
                              operation_name: Optional[str] = None) -> tuple[bool, str]:
         """

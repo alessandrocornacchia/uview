@@ -5,7 +5,7 @@ import argparse
 import datetime
 import urllib
 import os
-from datacollection.utils import make_path, stream_traces, head_sampling
+from datacollection.utils import make_path, stream_traces, head_sampling, TraceFormat
 from utils import parse_timeframe
 
 #endpoint = os.environ.get('JAEGER_UI_BIND_ADDR', "localhost:12349")
@@ -23,7 +23,18 @@ def download(args):
     print(f'Connecting to {url}...')
     source = urllib.request.urlopen(url)
     print(f'Succeed...')
-    return stream_traces(source, args['file'], compression=True, debug=args['debug'], overwrite=args['yes'])
+
+    compression = args['format'] == TraceFormat.CSV
+
+    return stream_traces(
+        source, 
+        args['file'], 
+        compression=compression, 
+        debug=args['debug'], 
+        overwrite=args['yes'], 
+        format=args['format']
+    )
+
 
 def sample(args):
     head_sampling(args['file'], p=args['sampling']/100)
@@ -39,6 +50,10 @@ parser_sample = subparsers.add_parser('sample', help='sample traces')
 parser_sample.add_argument("--sampling", "-p", type=float, help="Sampling percentage", default=100)
 parser_sample.set_defaults(func=sample)
 
+
+# available formats
+fmts = [TraceFormat.OTEL, TraceFormat.X_TRACE, TraceFormat.CSV]
+
 # global
 parser.add_argument("--service", "-s", type=str, help="Service name", default="frontend")
 parser.add_argument("--operation", "-o", type=str, default='', help="Operation name")
@@ -50,6 +65,7 @@ parser.add_argument("--jaeger-endpoint", "-j", type=str, help="Jaeger endpoint",
 parser.add_argument("--start", type=str, help="Start time")
 parser.add_argument("--end", type=str, help="End time")
 parser.add_argument("--yes", "-y", action='store_true', help="Automatic yes to prompts")
+parser.add_argument("--format", type=str, help=f"Format of the traces ({','.join(fmts)})", default=TraceFormat.CSV, choices=fmts)
 
 #---------------------------
 #          program
@@ -58,7 +74,13 @@ parser.add_argument("--yes", "-y", action='store_true', help="Automatic yes to p
 if __name__ == "__main__":
     args = parser.parse_args()
 
-    start_time, end_time = parse_timeframe(args.start, args.end, duration=args.duration)
+    start_time, end_time = None, None
+    
+    if (args.start and args.end) or (args.start and args.duration) or (args.end and args.duration):
+        # parse timeframe when available
+        start_time, end_time = parse_timeframe(args.start, args.end, duration=args.duration)
+    else:
+        print("Time interval not provided, using limit only")
 
     query_params = {
         "service" : args.service,
@@ -69,16 +91,16 @@ if __name__ == "__main__":
         "lookback" : f'{args.duration}m' if args.duration else ''
     }
 
+    operation = args.operation.replace('/', '_') if args.operation else ''
+    
     if args.file is None:
-        dir = make_path(args.directory)
-        args.file = os.path.join(
-            dir, 
-            f'{args.service}-{args.operation}.csv.gz' if args.operation else f'{args.service}.csv.gz'
-        )
+        make_path(args.directory)
+        extension = 'json' if args.format != TraceFormat.CSV else 'csv.gz'
+        filename = f'{args.service}{operation}.{extension}'
+        args.file = os.path.join(args.directory, filename)
 
     # set env variable with dir value, export such that is visible everywhere
-    
-    os.environ['DATASET_DIR'] = dir
+    os.environ['DATASET_DIR'] = args.directory
 
     # convert args to dictionary
     args = vars(args)
