@@ -3,6 +3,11 @@
 import pandas as pd
 import os
 import argparse
+import sys
+# Add the path to import utils
+sys.path.append('/home/cornaca/uview/usecases')
+from postprocessing.utils import label_anomalous_samples
+from postprocessing.normalizers import SifterSampler
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--id-exp", "-e", type=str, help="Experiment ID", required=False)
@@ -30,13 +35,13 @@ validation_end_time = os.environ.get('N_ANOMALIES_TS', '2024-09-09 19:58:00')
 test_start_time = os.environ.get('N_ANOMALIES_TS', '2024-09-09 19:40:00')
 test_end_time = os.environ.get('END_INJECT_TS', '2024-09-09 19:58:00')
 
-print(f'Experiment ID: {experiment_id}, splitting dataset into train and test sets')
-print(f'train_start_time: {train_start_time}')
-print(f'train_end_time: {train_end_time}')
-print(f'validation_start_time: {validation_start_time}')
-print(f'validation_end_time: {validation_end_time}')
-print(f'test_start_time: {test_start_time}')
-print(f'test_end_time: {test_end_time}')    
+print(f'\n{"="*80}')
+print(f'Experiment ID: {experiment_id}')
+print(f'{"="*80}')
+print(f'Train period:      {train_start_time} → {train_end_time}')
+print(f'Validation period: {validation_start_time} → {validation_end_time}')
+print(f'Test period:       {test_start_time} → {test_end_time}')
+print(f'{"="*80}\n')
 
 # split file faults.csv into validation and test faults.csv
 if os.path.exists(f'{datasetdir}/{experiment_id}/faults.csv'):
@@ -45,31 +50,33 @@ if os.path.exists(f'{datasetdir}/{experiment_id}/faults.csv'):
     df_faults_test = df_faults[(df_faults['start'] >= test_start_time) & (df_faults['end'] <= test_end_time)]
     
     df_faults_validation.to_csv(f'{datasetdir}/{experiment_id}/faults_val.csv', index=False)
-    # df_faults_test.to_csv(f'{datasetdir}/{experiment_id}/faults_test.csv', index=False)
     n_faults_in_val = len(df_faults_validation["start"].unique())
-    print(f'Wrote {n_faults_in_val} faults (overall) to {datasetdir}/{experiment_id}/faults_val.csv')
-    # print(f'Wrote {len(df_faults_test)} faults to {datasetdir}/{experiment_id}/faults_test.csv')
+    print(f'✓ Created validation faults_val.csv,  wrote {n_faults_in_val} fault injections rounds.\n')
+
+# Collect statistics for summary table
+summary_data = []
 
 #%% split metrics datasets into train and test sets
 for f in service_folders:
-    print(f)
+    service_name = os.path.basename(f)
     
     try:
         df = pd.read_csv(f'{f}/data.csv', parse_dates=['timestamp'], index_col='timestamp')
     except FileNotFoundError:
-        print(f'{f}/data.csv not found')
+        print(f'⚠ Warning: {f}/data.csv not found, skipping...')
         continue
     
     # convert timestamp to desired timezone
     df.index = df.index.tz_convert(timezone)
     
-    df_train = df.loc[train_start_time:train_end_time]
-    df_val = df.loc[validation_start_time:validation_end_time]
-    df_test = df.loc[test_start_time:test_end_time]
+    # Use .copy() to create explicit copies instead of views
+    df_train = df.loc[train_start_time:train_end_time].copy()
+    df_val = df.loc[validation_start_time:validation_end_time].copy()
+    df_test = df.loc[test_start_time:test_end_time].copy()
 
     # sanity check
-    assert len(df_train) > 0
-    assert len(df_test) > 0
+    assert len(df_train) > 0, f"Train set is empty for {service_name}"
+    assert len(df_test) > 0, f"Test set is empty for {service_name}"
 
     # write to train and test files
     df_train.to_csv(f'{f}/data_train.csv')
@@ -77,10 +84,56 @@ for f in service_folders:
     if len(df_val):
         df_val.to_csv(f'{f}/data_validation.csv')
 
-    print(df_train.shape)
-    print(df_test.shape)
-    print(df_val.shape)
+    # Label test and validation sets with anomalies
+    anomalies_path = f"{datasetdir}/{experiment_id}/faults.csv"
+    
+    # Label test set
+    df_test_labeled, _ = label_anomalous_samples(df_test, anomalies_path, service_name)
+    num_anomalous_test = len(df_test_labeled[df_test_labeled['label'] == 1])
+    
+    labeled_test_file = f'{f}/data_test_labeled.csv'
+    try:
+        df_test_labeled.to_csv(labeled_test_file)
+    except Exception as e:
+        print(f"❌ Error writing labeled test file for {service_name}: {e}")
+        raise
+    
+    # Label validation set if it exists
+    num_anomalous_val = 0
+    if len(df_val):
+        df_val_labeled, _ = label_anomalous_samples(df_val, anomalies_path, service_name)
+        num_anomalous_val = len(df_val_labeled[df_val_labeled['label'] == 1])
+        
+        labeled_val_file = f'{f}/data_validation_labeled.csv'
+        try:
+            df_val_labeled.to_csv(labeled_val_file)
+        except Exception as e:
+            print(f"❌ Error writing labeled validation file for {service_name}: {e}")
+            raise
 
     # copy column_desc.json file to column_desc_train.json and column_desc_test.json
     os.system(f'cp {f}/column_desc.json {f}/column_desc_train.json')
     os.system(f'cp {f}/column_desc.json {f}/column_desc_test.json')
+    
+    # Collect statistics
+    summary_data.append({
+        'Service': service_name,
+        'Train': len(df_train),
+        'Validation': len(df_val),
+        'Test': len(df_test),
+        'Val Anomalies': num_anomalous_val,
+        'Test Anomalies': num_anomalous_test
+    })
+
+# Print summary table
+print(f'\n{"="*80}')
+print(f'DATASET SPLIT SUMMARY')
+print(f'{"="*80}')
+summary_df = pd.DataFrame(summary_data)
+print(summary_df.to_string(index=False))
+print(f'{"="*80}')
+print(f'Total services processed: {len(summary_data)}')
+print(f'Total anomalous samples (validation): {summary_df["Val Anomalies"].sum()}')
+print(f'Total anomalous samples (test): {summary_df["Test Anomalies"].sum()}')
+print(f'{"="*80}\n')
+

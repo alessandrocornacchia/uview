@@ -15,8 +15,8 @@ Read csv file containing all performance metrics in the order (k,l,th,f1,precisi
 Gives set of Grid plots with k on the x axis, l on the y axis and the other metrics as heatmaps.
 The threshold th should go in the title of each plot, along with the metric name. """
 
-DATASET_TIMEFRAME = '202307261137-202307261237'
-directory = f'{basedir}/{DATASET_TIMEFRAME}/results'
+EXPERIMENT = '202307261137-202307261237'
+directory = f'{basedir}/{EXPERIMENT}/results'
 
 #%% Aggregate plot (i.e., performance of classifier obtained by merging sketches)
 plt.style.use('default')

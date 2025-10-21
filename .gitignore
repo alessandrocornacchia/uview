@@ -34,9 +34,15 @@ results/**
 # artifacts from experiments are generated in usecases/experiments
 usecases/experiments/**
 
+adaptive-sampling/artifacts/**
+!adaptive-sampling/artifacts/metrics**
+!adaptive-sampling/artifacts/nsdi26-results**
+
 # do not ignore configs
 !usecases/experiments/configs/
 !usecases/experiments/configs/**
 
 ## fig folders
 usecases/postprocessing/plot-scripts/fig*/**
+**/metrics/**/visualize/**
+

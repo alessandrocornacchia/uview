@@ -67,7 +67,7 @@ class AnomalyClassifier:
         score = norm(score_vec)
         # update left-singular values (use only non-anomalous data)
         if score <= th or random.random() < eta:
-            self.__update__(yn)        
+            self.__update__(yn)
         # binary classification
         return (score > th, score, score_vec)
 
@@ -88,3 +88,14 @@ class AnomalyClassifier:
             yn = y/norm_ if norm_ else y
             self.__update__(yn)
 
+    def toggle_freeze(self, freeze=True):
+        """ Freeze or unfreeze the classifier updates. """
+        if freeze:
+            self.__update__ = lambda yn: None
+        else:
+            self.__update__ = AnomalyClassifier.__update__.__get__(self)
+
+
+        
+
+        

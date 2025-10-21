@@ -224,6 +224,23 @@ def label_anomalous_samples(df, anomalies, svc=None):
     return df, anomalies
 
 
+def build_configuration_string_fdsketch(row):
+    """Build configuration string for FDSketch detector."""
+    cstr = f"k{int(row['k'])}_l{int(row['l'])}_t{row['threshold']}_eta{float(row['eta'])}"
+    if "window_size" in row and row['window_size'] is not None and row['window_size'] > 0:
+        # window size is optional
+        cstr += f"_ws{int(row['window_size'])}"
+    return cstr
+
+
+def build_configuration_string_sklearn(row):
+    """Build configuration string for sklearn-based detectors (VAE, kNN, PCA, etc.)."""
+    # k_str = f"k{int(row['k'])}" if 'k' in row and pd.notna(row['k']) else ""
+    kstr = ""
+    c_str = f"c{row['contamination']:.3f}".replace('.', '_') if 'contamination' in row else ""
+    return kstr + c_str
+
+
 def plot_score_distribution(scores, ascores=None, f=None):
     # plot anomaly score distribution
     plt.figure(figsize= (4,1.5), dpi=300)
@@ -252,7 +269,7 @@ def plot_score_distribution(scores, ascores=None, f=None):
     plt.legend(fontsize=6, loc='upper right')
     plt.grid(True)
     if f:
-        mysavefig(f, bbox_inches='tight')
+        mysavefig(f, verbose=False, bbox_inches='tight')
     else:
         plt.show()
 

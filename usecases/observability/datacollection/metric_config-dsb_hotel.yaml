@@ -2,8 +2,12 @@
 
 global:  
   histograms: false
-  scrapingIntervalSeconds: 2  # TODO: this must be consistent with the scraping interval of the prometheus server
-  # label you want to use in cAdvisor to filter by service
+  
+  # this must be consistent with the scraping interval of the prometheus server and cAdvisor housekeeping
+  # For DSBHotel, check observability/docker for both
+  scrapingIntervalSeconds: 2 
+
+  # label you want to use in Prometheus to filter by service
   service_label: container_label_com_docker_compose_service
 
   

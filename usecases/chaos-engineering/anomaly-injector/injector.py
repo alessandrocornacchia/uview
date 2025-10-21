@@ -159,6 +159,7 @@ def inject(containers, config_yaml, dry_run=False, output=None, client=None):
         # otherwise we cannot inject those stressors, we can only inject other types of anomalies
         # in this case we look for redis-cart container only
         logging.info("No stressors defined in the configuration file. Will inject only non-stress anomalies.")
+        logging.info('====== # of targets: 1 =======')
         for i in range(len(containers)):
             if 'redis' in containers[i].lower():
                 targets = {i}

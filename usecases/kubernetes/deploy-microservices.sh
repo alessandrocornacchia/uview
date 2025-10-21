@@ -356,6 +356,13 @@ fi
 
 log "✅ Application deployed successfully"
 
+
+# cleanup of any old pod that might be left Failed, Evicted, OOMKiled, etc.
+NS=$(get_namespaces_from_values "$HELM_DIR")
+for namespace in "${NAMESPACES[@]}"; do
+    echo "Cleaning up old Failed pods in namespace $namespace..."
+    kubectl delete pod -n $namespace --field-selector 'status.phase==Failed'
+done
 # Step 3: Wait for application pods to be ready
 log "⏳ Waiting for application pods to be ready..."
 if ! wait_for_pods_ready 300; then

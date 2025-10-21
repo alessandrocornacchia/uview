@@ -4,16 +4,27 @@ import numpy as np
 import matplotlib.pyplot as plt
 import os
 from timeit import default_timer as timer
+# from classifiers_window import AnomalyClassifier
 from classifiers import AnomalyClassifier
+from normalizers import ZNormalizer, SifterSampler
 from utils import plot_score_distribution, plot_precision_recall
 from utils import label_anomalous_samples
 from utils import col_name_to_metric
 from utils import mysavefig
+from utils import build_configuration_string_fdsketch
 from fdsketch.frequentDirections import FastFrequentDirections, FrequentDirections
 from sklearn.metrics import f1_score, precision_score, confusion_matrix, recall_score, accuracy_score
 import argparse
 import sys
 import shutil
+import matplotlib.dates as mdates
+import random
+import time
+
+# Set random seed
+seed = int(time.time())
+np.random.seed(seed)
+# print(f"Random seed set to: {seed}")
 
 ############ default args (overriden by cmd line)
 SERVICE = 'redis-cart'
@@ -25,7 +36,7 @@ eta = 0
 save_to_disk = f'/data/scratch/cornaca/results'
 workdir = "/data/scratch/cornaca/datasets/metrics"
 debug=False
-available_tasks = ['classify', 'plot_metrics', 'dynamic_sampling', 'plot_metrics_hpa']
+available_tasks = ['classify', 'dynamic_sampling', 'plot_metrics_hpa']
 task = 'classify'
 ids = [12]
 ############
@@ -44,6 +55,7 @@ if __name__ == "__main__":
     args.add_argument("--debug", action='store_true', help="Debug mode")
     args.add_argument("--task", type=str, default="classify", help=f"Available tasks: {available_tasks}")
     args.add_argument("--ids", type=int, nargs='+', help=f"IDs of metrics to plot, space separated. Valid only if task is plot_metrics")
+    args.add_argument("--window-size", type=int, default=0, help="Window size for adaptive normalizations (Sifter or others)", required=True)
 
     args = args.parse_args()
 
@@ -54,17 +66,27 @@ if __name__ == "__main__":
     threshold_p = args.threshold
     basedir = args.dir
     workdir = os.path.join(args.dir, 'metrics')
-    save_to_disk = os.path.join(args.dir, 'results')
+    save_to_disk = os.path.join(args.dir, 'results', 'fdsketch')
     eta = args.learning_rate
     debug = args.debug
     task = args.task
     ids = args.ids
 
-#%%
+    # if window size 0 or negative disable sifter
+    window_size = args.window_size if args.window_size > 0 else None
 
-print("\n============== FDSketch Anomaly Detection ==============\n")
+#%%
 if save_to_disk is not None:
-    directory = f'{save_to_disk}/{SERVICE}/k{k}_l{l}_t{threshold_p}_eta{eta}'
+    # use configuration string to create directory
+    directory = build_configuration_string_fdsketch({
+        'k': k,
+        'l': l,
+        'threshold': threshold_p,
+        'eta': eta,
+        'window_size': window_size
+    })
+    directory = f'{save_to_disk}/{SERVICE}/{directory}'
+
     print('Writing results to: ', directory, '...')
     if not os.path.exists(directory):
         os.makedirs(directory)
@@ -76,43 +98,43 @@ else:
 
 # parameters
 TRAIN_FILE = f'{workdir}/{SERVICE}/data_train.csv'
-TEST_FILE = f"{workdir}/{SERVICE}/data_test.csv"
-VALIDATION_FILE = f"{workdir}/{SERVICE}/data_validation.csv"
+TEST_FILE = f"{workdir}/{SERVICE}/data_test_labeled.csv"
+VALIDATION_FILE = f"{workdir}/{SERVICE}/data_validation_labeled.csv"
 
 COL_DESC_FILE = os.path.dirname(TRAIN_FILE) + '/column_desc_test.json'
 anomalies_path = f"{basedir}/faults.csv"
 drop = False
-normalize = True
+
+# we normalize time series data (unless window_size is specified in which
+# case we use adaptive normalization on anomaly scores as per Quo Vadis paper)
+normalize_ts_data = True
+# if args.window_size is not None:
+#     normalize_ts_data = False
+
 nc = 50
 
+# load train dataset
 df_train = pd.read_csv(TRAIN_FILE, index_col='timestamp', parse_dates=['timestamp'])
 
+# load validation dataset if exists
 df_validation = None
 try:
     df_validation = pd.read_csv(VALIDATION_FILE, index_col='timestamp', parse_dates=['timestamp'])    
 except FileNotFoundError:
     print(f'Validation file {VALIDATION_FILE} not found, skipping validation set', file=logf)
 
+# load test dataset
 df_test = pd.read_csv(TEST_FILE, index_col='timestamp', parse_dates=['timestamp'])
 
-#df_train = df_train.replace(0, method='ffill')
-#df_test = df_test.replace(0, method='ffill')
+# get ground truth label for validation and test sets
+y_truth_test = df_test['label'].astype(int)
+y_truth_val = df_validation['label'].astype(int) if df_validation is not None else None
 
-# feature engineering: drop column that are constant for all training set
+# drop column label from test and validation sets to avoid issues during classification
+df_test.drop(['label'], axis=1, inplace=True)
+if df_validation is not None:
+    df_validation.drop(['label'], axis=1, inplace=True)
 
-# original_columns = df_train.columns.tolist()
-# df_train = df_train.loc[:, (df_train != df_train.iloc[0]).any()]
-# dropped_columns = [col for col in original_columns if col not in df_train.columns]
-# df_test = df_test[df_train.columns] # keep only columns in training set 
-# print(f'Number of features after dropping constant ones: {len(df_train.columns)}', file=logf)
-
-# print('Dropping columns:', file=logf)
-# for col in dropped_columns:
-#     print(f'  - {col}', file=logf)
-# if not dropped_columns:
-#     print('  None (no constant columns found)', file=logf)
-
-# sys.exit(1)
 
 if drop:
     cols = ['value_74', 'value_36', 'value_35'] # container_last_seen, container_start_time
@@ -125,56 +147,30 @@ if drop:
             print(e, file=f)
 
 
-# add some noise to training data to avoid issues with constant features. 
-#  Noise is calibrated according to standard deviation
-# noise_level = 0.01
-# df_train = df_train + np.random.normal(0, noise_level * df_train.mean(), df_train.shape)
-
+# save copy before processing
 df_test_original = df_test.copy()
+# just get anomalies for plotting later
+_, anomalies = label_anomalous_samples(df_test_original, anomalies_path, SERVICE)
 
-if normalize:
+
+# normalize data to zero mean and unit variance
+if normalize_ts_data:
+    
+    # for metrics with zero variance, we add a small epsilon to avoid division by zero
+    # another more risky choice would be to use 1 as a std value (which means no scaling for that metric)
     mu = df_train.mean()
     std = df_train.std()
-    df_train = ((df_train - mu)/ std).fillna(0)
-
-    # df_train = df_train + np.random.normal(0, 0.01, df_train.shape)
-
-    # we compute mean and std over training data. It might happen that a metric
-    # is all zero, then in the test data it has some samples. In this case 
-    # we don't have an estimate of the standard deviation (it is actually an outlier)
-    # therefore we replace it with 1 i.e.,  we don't normalize it
     std.replace([0], 1, inplace=True)
-    if df_validation:
+
+    # apply normalization to train, validation and test sets
+    df_train = ((df_train - mu)/ std).fillna(0)
+    if df_validation is not None:
         df_validation = ((df_validation - mu)/ std).fillna(0)
     df_test = ((df_test - mu)/ std).fillna(0)
 
 
-#Anomalous intervals
-if df_validation:
-    df_validation, anomalies = label_anomalous_samples(df_validation, anomalies_path, SERVICE)
-
-df_test, _ = label_anomalous_samples(df_test, anomalies_path, SERVICE)
-num_anomalous_metric_samples = len(df_test[df_test['label'] == 1])
-if task != "dynamic_sampling":
-    print("Ground-truth | number of anomalous samples:", num_anomalous_metric_samples)
-
-# write to disk the labeled test file
-labeled_file = TEST_FILE.replace('.csv', '_labeled.csv')
-try:
-    df_test.to_csv(labeled_file)
-except:
-    print("Error writing to disk labeled file, please check the path")
-    raise
-
-print("Labeled test file written to disk:", labeled_file)
-
-# uncomment to label only gt without classification steps
-# sys.exit(0)
-
-if num_anomalous_metric_samples == 0:
-    if task != "dynamic_sampling":
-        print("No anomalies found in the test set")
-        # sys.exit(0)
+if y_truth_test.sum() == 0 and task != "dynamic_sampling":
+    print("No anomalies found in the test set")
 
 # classifier parameters
 n = len(df_train)                 # stream size
@@ -199,18 +195,22 @@ classifier = AnomalyClassifier(
             k,
             sketch=FrequentDirections,
             d=m,
-            ell=l)
+            ell=l,
+            )
 
 print(f'Model fitting started with {n} training samples, k={k}, l={l}...', file=logf)
 classifier.fit(df_train.to_numpy())
+
 
 # obtain anomaly scores for training set and decide threshold
 scores = []
 feature_scores_train = []
 for _, row in df_train.iterrows():
     (_, score, score_vec) = classifier.classify(row)
+
     scores.append(score)
     feature_scores_train.append(score_vec)
+
 
 #  classification threshold
 threshold = np.percentile(scores, threshold_p)
@@ -218,8 +218,14 @@ print(f'Classification threshold set to : {threshold}', file=logf)
 
 
 ##### VALIDATION SET #########
-if df_validation:
-    test_scores = []
+
+# freeze the classifier to avoid updates during validation
+# import copy
+# classifier_validation = copy.deepcopy(classifier)
+classifier.toggle_freeze(freeze=True)
+
+if df_validation is not None:
+    validation_scores = []
     classes = []
     elapsed = []
     feature_scores = []
@@ -238,18 +244,29 @@ if df_validation:
             print(f"❌ {directory}, error during classification:", e)
             raise e
         
-        test_scores.append(score)
+
+        validation_scores.append(score)
         classes.append(c)
         feature_scores.append(score_vec)
 
-    df_validation['score'] = test_scores
+    df_validation['score'] = validation_scores
     df_validation['predicted'] = classes
     # convert to int 0,1
     df_validation['predicted'] = df_validation['predicted'].astype(int)
 
+classifier.toggle_freeze(freeze=False)
 
 ####### TEST SET ########
 # Now we can classify dataset containing anomalies
+
+sampler = None
+
+if window_size:
+    sampler = SifterSampler(window_size=args.window_size, alpha=0.01)
+    print(f'Sampling test data with SifterSampler (window_size={args.window_size}):')
+
+sampled_by_sifter = []
+rhos = []
 test_scores = []
 classes = []
 elapsed = []
@@ -271,20 +288,39 @@ for _, row in df_test.iterrows():
     
     end = timer()
     elapsed.append(end - start)
+    
+    if sampler:
+        # this is if we use a sampler to enforce a sampling budget
+        rho = sampler.sample(score)
+        rhos.append(rho)
+        
+        # sample with probability rho
+        if np.random.rand() < rho:
+            sampled_by_sifter.append(1) # sampled
+        else:
+            sampled_by_sifter.append(0) # not sampled
+        ###
+
     test_scores.append(score)
     classes.append(c)
     feature_scores.append(score_vec)
 
 df_test['score'] = test_scores
 df_test['predicted'] = classes
-
-
 # convert to int 0,1
 df_test['predicted'] = df_test['predicted'].astype(int)
+df_test['label'] = y_truth_test
 
-if save_to_disk is not None:
-    df_test[['label', 'predicted', 'score']].to_csv(f'{directory}/classification.csv')
+if sampler:
+    df_test['sifter'] = sampled_by_sifter
 
+# if save_to_disk is not None:
+#     df_test[['label', 'predicted', 'score']].to_csv(f'{directory}/classification.csv')
+
+    plt.plot(rhos)
+    # plot red star if rho > 1
+    plt.plot(np.where(np.array(rhos) > 1)[0], np.array(rhos)[np.array(rhos) > 1], 'r*')
+    plt.savefig(f'{directory}/sampling_probabilities.png')
 
 print('Average inference time: %f [ms]' % (np.mean(elapsed) * 1000), file=logf)
 
@@ -294,10 +330,8 @@ plot_score_distribution(
     f=directory + '/score_distribution' if save_to_disk is not None else None)
 
 
-# plot feature score
-#from_ = anomalies[0][0]
-#to_ = anomalies[0][1]
-import matplotlib.dates as mdates
+# plot anomaly score for each metric and global one
+
 ascoredf = pd.DataFrame(feature_scores)
 
 top10_metrics = pd.DataFrame(
@@ -314,7 +348,7 @@ ascoredf[top10_metrics.index.values].abs().plot.line(ax=fig.gca())
 plt.legend()
 #plt.legend(leg, ncol=3, bbox_to_anchor=(0.5, 1.), fontsize=6)
 #plt.legend(ncol=5, loc='upper center', bbox_to_anchor=(0.5, -0.2))
-# I want to reduce number of datetime ticks on x axis, only 3
+# I want to reduce the number of datetime ticks on x axis, only 3
 
 plt.ylabel('Anomaly score')
 plt.xlabel('Time of Day')
@@ -327,121 +361,131 @@ if save_to_disk is not None:
 else:
     plt.show()
 
-    #%%
-    # PR curve
-    plot_precision_recall(df_test.label.values, test_scores, f=directory + '/precision_recall' if save_to_disk is not None else None)
 
-    #%%
-    # plot scores over time
-    #plt.figure()
-    ax = df_test[df_test['score'] > threshold].plot.line(
-        y='score', 
-        style='*', 
-        color='r',
-        label='Anomalous')
-    df_test.plot.line(
-        y='score', 
-        ax=ax,
-        label='Not anomalous')
-    for a in anomalies:
-        plt.axvspan(a[0], a[1], facecolor='r', alpha=0.2)
-    #myFmt = mdates.DateFormatter('%H:%M')
-    #plt.gca().xaxis.set_major_formatter(myFmt)
-    plt.legend(loc='lower right')
-    plt.xlim(df_test.index[0], df_test.index[-1])
-    plt.ylabel('Anomaly Score')
-    plt.title(f'k={k},l={l},\\eta={eta},thresh={threshold:.10f}')
-    if save_to_disk is not None:
+# Next derive metrics on validation datasets
+plot_precision_recall(df_test.label.values, test_scores, f=directory + '/precision_recall' if save_to_disk is not None else None)
 
-        mysavefig(f'{directory}/scores', bbox_inches='tight', verbose=False)
-    else:
-        plt.show()
+#%%
+# plot scores over time
+#plt.figure()
+ax = df_test[df_test['score'] > threshold].plot.line(
+    y='score', 
+    style='*', 
+    color='r',
+    label='Anomalous')
+df_test.plot.line(
+    y='score', 
+    ax=ax,
+    label='Not anomalous')
+for a in anomalies:
+    plt.axvspan(a[0], a[1], facecolor='r', alpha=0.3)
+#myFmt = mdates.DateFormatter('%H:%M')
+#plt.gca().xaxis.set_major_formatter(myFmt)
+plt.legend(loc='lower right')
+plt.xlim(df_test.index[0], df_test.index[-1])
+plt.ylabel('Anomaly Score')
+# plt.yscale('log')
+plt.title(f'k={k},l={l},\\eta={eta},thresh={threshold:.10f}')
+if save_to_disk is not None:
+    mysavefig(f'{directory}/scores', bbox_inches='tight', verbose=False)
+else:
+    plt.show()
+
+# plot also training scores over time
+tmp = pd.DataFrame({'score': scores}, index=df_train.index)
+print(tmp.head())
+ax = tmp.plot.line(
+    y='score',
+    label='Train',)
+df_validation.plot.line(
+    y='score', 
+    color='orange',
+    ax=ax,
+    label='Validation')
+# myFmt = mdates.DateFormatter('%H:%M')
+# plt.gca().xaxis.set_major_formatter(myFmt)
+# plt.xlim(df_train.index[0], df_train.index[-1])
+plt.ylabel('Anomaly Score')
+plt.title(f'Training scores k={k},l={l},\\eta={eta}')
+if save_to_disk is not None:
+    mysavefig(f'{directory}/scores_train', bbox_inches='tight', verbose=False)
+else:
+    plt.show()
+
+# plot anomaly score of a specifc metric over time
+metric_id = 41
+ascoredf.plot.line(
+    y=f'value_{metric_id}',
+    title=f'Anomaly score for metric ID {metric_id}',
+    ylabel='Anomaly Score',
+    xlabel='Time of Day',
+    figsize=(5,2.5))
+if save_to_disk is not None:
+    mysavefig(f'{directory}/score_metric_{metric_id}', bbox_inches='tight', verbose=False)
+else:
+    plt.show()
+
+#%% store accuracy metrics
+f1 = f1_score(df_test.label.values, df_test.predicted.values)
+precision = precision_score(df_test.label.values, df_test.predicted.values)
+recall = recall_score(df_test.label.values, df_test.predicted.values, zero_division=np.nan)
+accuracy = accuracy_score(df_test.label.values, df_test.predicted.values)
+tn, fp, fn, tp = confusion_matrix(df_test.label.values, df_test.predicted.values, labels=[0, 1]).ravel()
+fpr = fp / (fp + tn)
+
+HEADER = 'k,l,threshold,eta,window_size,service,f1,precision,recall,accuracy,fpr'
+row = [
+        k,
+        l,
+        threshold_p,
+        eta,
+        args.window_size if args.window_size is not None else '',
+        SERVICE,
+        f1,
+        precision,
+        recall,
+        accuracy,
+        fpr
+]
 
 
-    #%% store accuracy metrics
-    f1 = f1_score(df_test.label.values, df_test.predicted.values)
-    precision = precision_score(df_test.label.values, df_test.predicted.values)
-    recall = recall_score(df_test.label.values, df_test.predicted.values, zero_division=np.nan)
-    accuracy = accuracy_score(df_test.label.values, df_test.predicted.values)
-    tn, fp, fn, tp = confusion_matrix(df_test.label.values, df_test.predicted.values, labels=[0, 1]).ravel()
+
+with open(f'{directory}/results.csv', 'w') as fres:
+    print(HEADER, file=fres)
+    print(','.join([str(x) for x in row]),file=fres)
+
+
+if df_validation is not None:
+    
+    df_validation['label'] = y_truth_val.astype(int)
+
+    f1 = f1_score(df_validation.label.values, df_validation.predicted.values)
+    precision = precision_score(df_validation.label.values, df_validation.predicted.values)
+    recall = recall_score(df_validation.label.values, df_validation.predicted.values, zero_division=np.nan)
+    accuracy = accuracy_score(df_validation.label.values, df_validation.predicted.values)
+    tn, fp, fn, tp = confusion_matrix(df_validation.label.values, df_validation.predicted.values, labels=[0, 1]).ravel()
     fpr = fp / (fp + tn)
 
-    with open(f'{directory}/results.csv', 'w') as fres:
-        print('k,l,threshold,eta,service,f1,precision,recall,accuracy,fpr', file=fres)
-        print(','.join([str(x) for x in [
-                k,
-                l,
-                threshold_p,
-                eta,
-                SERVICE,
-                f1,
-                precision,
-                recall,
-                accuracy,
-                fpr]
-            ]),file=fres)
+    print(f"Writing validation results to {directory}/results_val.csv")
+    with open(f'{directory}/results_val.csv', 'w') as fres:
+        print(HEADER, file=fres)
+        print(','.join([str(x) for x in row]),file=fres)
 
 
-    if df_validation:
-        f1 = f1_score(df_validation.label.values, df_validation.predicted.values)
-        precision = precision_score(df_validation.label.values, df_validation.predicted.values)
-        recall = recall_score(df_validation.label.values, df_validation.predicted.values, zero_division=np.nan)
-        accuracy = accuracy_score(df_validation.label.values, df_validation.predicted.values)
-        tn, fp, fn, tp = confusion_matrix(df_validation.label.values, df_validation.predicted.values, labels=[0, 1]).ravel()
-        fpr = fp / (fp + tn)
+# close log file
+logf.close()
 
-        with open(f'{directory}/results_val.csv', 'w') as fres:
-            print('k,l,threshold,eta,service,f1,precision,recall,accuracy,fpr', file=fres)
-            print(','.join([str(x) for x in [
-                    k,
-                    l,
-                    threshold_p,
-                    eta,
-                    SERVICE,
-                    f1,
-                    precision,
-                    recall,
-                    accuracy,
-                    fpr]
-                ]),file=fres)
+# now we have computed the metrics for the sketch alone, we can apply sifter sampling
 
-
-
-    # close log file
-    logf.close()
-
-
-
-###### plot metrics task to display metric values and anomaly score over time
-if task == 'plot_metrics':
+if sampler:
+    df_test['predicted'] = sampled_by_sifter
     
-    ids = [13]
-
-    for ID in ids:
-        data = df_test
-        data.plot.line(
-            y=f'value_{ID}', 
-            label=f'metric {ID}',
-            style=':')
-        plt.legend()
-        print('Saving to ', f'{directory}/metric-{ID}-value.png')
-        plt.savefig(f'{directory}/metric-{ID}-value.png', bbox_inches='tight')
-
-        plt.figure()
-        data = df_train
-        data.plot.line(
-            y=f'value_{ID}', 
-            label=f'metric {ID}',
-            style='r:')
-        plt.legend()
-        print('Saving to ', f'{directory}/metric-{ID}-value-train.png')
-        plt.savefig(f'{directory}/metric-{ID}-value-train.png', bbox_inches='tight')
-    ###### 
-
+if save_to_disk is not None:
+    df_test[['label', 'predicted', 'score']].to_csv(f'{directory}/classification.csv')
 
 
 ####
-# dynamic frequency sampling
+# dynamic frequency sampling task
 if task == 'dynamic_sampling':
     
     print(f"==> Dynamic sampling with threshold {threshold}")

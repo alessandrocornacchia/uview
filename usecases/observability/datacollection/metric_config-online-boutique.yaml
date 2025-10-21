@@ -2,7 +2,9 @@
 
 global:  
   histograms: false
-  # this must be consistent with the scraping interval of the prometheus server
+  # this must be consistent with the scraping interval of the prometheus server and cAdvisor housekeeping
+  # For online-boutique, check usecases/kubernetes/helm/templates/observability/prometheus.yml
+  # and kubelet configuration. You may also run usecases/kubernetes/set-housekeeping.sh
   scrapingIntervalSeconds: 1
   # label you want to use in cAdvisor to filter by service
   service_label: pod
@@ -20,3 +22,23 @@ cAdvisor:
       - container_last_seen
       - container_memory_cache
       - container_memory_mapped_file
+
+redis:
+  whitelist:
+    queries:
+      - 100 * (redis_memory_used_bytes{pod=~'redis-.*'}  / redis_memory_max_bytes{pod=~'redis-.*'} )
+      - irate(redis_commands_processed_total{pod=~'redis-.*'}[%s])
+      - irate(redis_keyspace_hits_total{pod=~'redis-.*'}[%s])
+      - irate(redis_keyspace_misses_total{pod=~'redis-.*'}[%s])
+      - redis_memory_used_bytes{pod=~'redis-.*'} 
+      - redis_memory_max_bytes{pod=~'redis-.*'}
+      - irate(redis_net_input_bytes_total{pod=~'redis-.*'}[%s])
+      - irate(redis_net_output_bytes_total{pod=~'redis-.*'}[%s])
+      - sum (redis_db_keys{pod=~'redis-.*'}) by (db)
+      - sum (redis_db_keys{pod=~'redis-.*'}) - sum (redis_db_keys_expiring{pod=~'redis-.*'}) 
+      - sum (redis_db_keys_expiring{pod=~'redis-.*'}) 
+      - sum(irate(redis_expired_keys_total{pod=~'redis-.*'}[%s])) by (instance)
+      - sum(irate(redis_evicted_keys_total{pod=~'redis-.*'}[%s])) by (instance)
+      - topk(5, irate(redis_commands_total{pod=~'redis-.*'} [%s]))
+      - redis_connected_clients{pod=~'redis-.*'}
+
