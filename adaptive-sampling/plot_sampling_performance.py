@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
 """
+DEPRECATED: This file is deprecated and kept for backward compatibility only.
+
+The code has been refactored into modular components in adaptive-sampling/:
+  - sampling.py: Core sampling utilities
+  - compare_sampling.py: Comparison and loading functions
+  - plot/: Plotting functions organized by type
+
+See adaptive-sampling/README_SAMPLING.md for documentation.
+
+---
+
 Compare Anomaly Detectors on Dynamic Sampling Task
 
 This script evaluates how different anomaly detectors perform on adaptive
@@ -11,6 +22,15 @@ Usage:
         --detectors DETECTOR1 DETECTOR2 ... \
         --contamination C1 C2 ...
 """
+
+import warnings
+warnings.warn(
+    "plot_sampling_performance.py is deprecated. Use the refactored modules: "
+    "sampling.py, compare_sampling.py, and plot/. "
+    "See README_SAMPLING.md in adaptive-sampling/",
+    DeprecationWarning,
+    stacklevel=2
+)
 
 import os
 import sys
@@ -45,7 +65,7 @@ def load_predictions(RESULTS_DIR, service_name, detector_name, contamination, **
     return df
 
 
-def apply_dynamic_sampling(df_test, baseline_interval='30s', interpolation_method='linear'):
+def apply_dynamic_sampling(df_test, uniform_sampling_interval='30s', interpolation_method='linear'):
     """
     Apply dynamic sampling logic based on predictions.
     
@@ -70,7 +90,7 @@ def apply_dynamic_sampling(df_test, baseline_interval='30s', interpolation_metho
     df['uniform_sampling'] = False
     
     # Baseline sampling: every N seconds
-    df['_interval'] = df.index.floor(baseline_interval)
+    df['_interval'] = df.index.floor(uniform_sampling_interval)
     df.loc[~df.duplicated(subset=['_interval']), 'uniform_sampling'] = True
     df.drop(columns=['_interval'], inplace=True)
     
@@ -635,7 +655,7 @@ def compute_uniform_sampling_baseline(df_test, baseline_interval='30s', value_co
     df_no_detector['predicted'] = False
     
     # Apply uniform sampling only
-    df_sampled, cols = apply_dynamic_sampling(df_no_detector, baseline_interval=baseline_interval)
+    df_sampled, cols = apply_dynamic_sampling(df_no_detector, uniform_sampling_interval=baseline_interval)
     
     # Use provided columns or detected columns
     if value_cols is None:

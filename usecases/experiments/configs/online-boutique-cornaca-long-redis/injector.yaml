@@ -18,7 +18,8 @@ blacklist:
 anomalies:
   
   # every random in [1, period_max_seconds] seconds inject an anomaly
-  period_max_seconds: 120
+  period_max_seconds: 160
+  period_min_seconds: 120
 
   num_injection_rounds: 10
   
