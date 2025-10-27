@@ -234,7 +234,8 @@ def plot_timeseries_errors(timestamps, scores, threshold, title, output_path):
     """Plot reconstruction errors over time"""
     fig, ax = plt.subplots(figsize=(12, 4))
     timestamps_dt = pd.to_datetime(timestamps)
-    ax.plot(timestamps_dt, scores, label="Anomaly Score", linewidth=1)
+    transient = len(timestamps_dt) - len(scores)
+    ax.plot(timestamps_dt[transient:], scores, label="Anomaly Score", linewidth=1)
     ax.axhline(y=threshold, color='r', linestyle='--', 
                label=f'Threshold ({threshold:.4f})', linewidth=1)
     ax.set_xlabel("Timestamp")
@@ -687,7 +688,7 @@ class FDSketchDetector(BaseDetector):
     
     def __init__(self, k=None, ell=None, input_dim=None, contamination=0.05, 
                  sketch_type='frequent_directions', eta=0.0, verbose=True,
-                 normalization='ewma', alpha=0.008):
+                 normalization='welford', alpha=0.001):
         super().__init__(contamination, verbose)
         
         if input_dim is None:
@@ -848,17 +849,58 @@ class FDSketchDetector(BaseDetector):
             yn = sample / norm_ if norm_ else sample
             self._update_sketch(yn)
         
-        # Collect reconstruction errors and build online normalization statistics
-        scores = []
-        for sample in X_train:
-            # Update statistics during training
-            _, score, _ = self._classify_sample(sample, th=0, eta=0, update_stats=True)
-            scores.append(score)
+        if self.normalization == 'welford':
+            # For Welford: Compute reconstruction errors offline first (without normalization)
+            error_vecs = []
+            for sample in X_train:
+                norm_ = np.linalg.norm(sample)
+                yn = sample / norm_ if norm_ else sample
+                xi = yn @ self.Utk
+                error_vec = yn - xi @ self.UtkT
+                error_vecs.append(error_vec)
+            
+            error_vecs = np.array(error_vecs)
+            
+            # Compute offline mean and std for each feature dimension
+            self.welford_mean = np.mean(error_vecs, axis=0)
+            self.welford_std = np.std(error_vecs, axis=0, ddof=1)
+            self.welford_std = np.maximum(self.welford_std, self.eps)
+            
+            # Initialize Welford state with training data statistics
+            self.welford_count = len(error_vecs)
+            self.welford_M2 = self.welford_std ** 2 * (self.welford_count - 1)
+            
+            # Compute normalized scores
+            normalized_errors = error_vecs / self.welford_std
+            scores = np.linalg.norm(normalized_errors, axis=1).tolist()
+            
+            if self.verbose:
+                print(f"Welford initialized with offline statistics from {self.welford_count} training samples")
         
-        # scores = self.normalize_errors_and_score(np.array(scores).reshape(-1, 1), fit=True, smooth=False)
+        elif self.normalization == 'ewma':
+            # For EWMA: Use online updates during training
+            scores = []
+            for sample in X_train:
+                _, score, _ = self._classify_sample(sample, th=0, eta=0, update_stats=True)
+                scores.append(score)
+        
+        elif self.normalization == 'none':
+            # No normalization: just compute raw reconstruction error norms
+            scores = []
+            for sample in X_train:
+                _, score, _ = self._classify_sample(sample, th=0, eta=0, update_stats=False)
+                scores.append(score)
+        
+        else:
+            raise ValueError(f"Unknown normalization method: {self.normalization}")
+        
         self.anomaly_scores['train'] = scores
+        
+        # Discard transient period when using EWMA (2 full EWMA time constants = 2/alpha)
         transient = int(2 / self.alpha - 1) if self.normalization == 'ewma' else 0
-        print(f"Transient period: {transient} samples")
+        if self.verbose and self.normalization == 'ewma':
+            print(f"Transient period: {transient} samples (discarding initial EWMA convergence)")
+        
         self.threshold = np.percentile(scores[transient:], self.threshold_percentile)
         
         if self.verbose:
@@ -868,7 +910,9 @@ class FDSketchDetector(BaseDetector):
         if self.threshold is None:
             raise ValueError("Detector must be trained (fit) before prediction")
         
-        # Collect scores (continue updating online statistics)
+        # Collect scores and continue updating online statistics from training state
+        # - For Welford: starts from offline statistics computed during fit(), then updates online
+        # - For EWMA: continues from trained state (ewma_initialized=True prevents re-initialization)
         scores = []
         feature_scores = []
         y_pred = []
@@ -913,10 +957,10 @@ def get_detector(detector_name, input_dim=None, contamination=0.05, verbose=True
     elif detector_name == 'gmm':
         return GMMDetector(n_components=detector_dim, contamination=contamination, verbose=verbose)
     elif detector_name == 'fdsketch' or detector_name == 'fd':
-        return FDSketchDetector(input_dim=input_dim, k=detector_dim, ell=30, 
+        return FDSketchDetector(input_dim=input_dim, k=detector_dim, 
                                contamination=contamination, verbose=verbose)
     elif detector_name == 'fdsketch_fast' or detector_name == 'fd_fast':
-        return FDSketchDetector(input_dim=input_dim, k=detector_dim, ell=30,
+        return FDSketchDetector(input_dim=input_dim, k=detector_dim,
                               contamination=contamination, sketch_type='fast_frequent_directions', 
                               verbose=verbose)
     else:

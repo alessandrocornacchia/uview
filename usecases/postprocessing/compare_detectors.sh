@@ -6,7 +6,7 @@
 # Edit this array to test different contamination levels
 CONTAMINATIONS=("0.01")
 # CONTAMINATIONS=("0.01" "0.05" "0.10" "0.30" "0.50" "0.70" "0.90")
-K=10
+K=6
 
 print_usage() {
     echo "Usage: $0 EXPERIMENT_ID SERVICE_NAME [DETECTOR1 DETECTOR2 ...]"

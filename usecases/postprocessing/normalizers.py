@@ -1,62 +1,6 @@
 from collections import deque
 import numpy as np
 
-class SifterSampler:
-    """
-    Adaptive sampler based on relative anomaly scores over a sliding window.
-
-    For each new anomaly score s_t, computes a normalized sampling probability ρ_t
-    relative to the last k scores (plus the current one):
-        w_i = loss_i - min(losses)
-        ρ_t = (w_t / sum(w_i)) * (k + 1) * α
-    If all losses are equal, sampling is uniform with probability α.
-
-    Parameters
-    ----------
-    window_size : int
-        Number of past scores to keep (k).
-    alpha : float
-        Base sampling rate (scaling factor, e.g. 0.1).
-    """
-
-    def __init__(self, window_size: int = 100, alpha: float = 0.1):
-        self.k = window_size
-        self.alpha = alpha
-        self.window = deque(maxlen=self.k)
-
-    def sample(self, anomaly_score_t: float) -> float:
-        """
-        Process a new anomaly score and compute adaptive sampling probability ρ_t.
-
-        Parameters
-        ----------
-        anomaly_score_t : float
-            Current anomaly score (loss) at time t.
-
-        Returns
-        -------
-        rho_t : float
-            Sampling probability for the current score.
-        """
-        # Gather current + recent scores
-        recent_scores = list(self.window) + [anomaly_score_t]
-        min_loss = min(recent_scores)
-        weights = np.array(recent_scores) - min_loss
-
-        # If all weights are zero (all scores identical), sample uniformly
-        if np.all(weights == 0):
-            rho_t = self.alpha
-        else:
-            rho_t = weights[-1] / np.sum(weights) * (len(weights) + 1) * self.alpha
-
-        # Clamp to [0, 1]
-        rho_t = float(np.clip(rho_t, 0.0, 1.0))
-
-        # Update window
-        self.window.append(anomaly_score_t)
-        return rho_t
-
-
 
 class SieveSampler:
     """
@@ -229,7 +173,7 @@ class ZNormalizer:
         """Clear the score history."""
         self.score_window.clear()
 
-class SifterSamplerOriginal:
+class SifterSampler:
     """
     Original Sifter adaptive sampler implementation with alpha correction.
 

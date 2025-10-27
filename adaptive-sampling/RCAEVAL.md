@@ -25,7 +25,7 @@ The pipeline converts RCAEval datasets to uview format, applies anomaly detectio
 │   ├── checkoutservice_cpu/         # Service + failure type
 │   │   ├── 1/                       # Run ID
 │   │   │   ├── metrics.csv          # All services mixed in one file
-│   │   │   └── injected_faults.txt  # Fault injection timestamp
+│   │   │   └── inject_time.txt  # Fault injection timestamp
 │   │   ├── 2/
 │   │   └── ...
 │   ├── checkoutservice_mem/
@@ -40,7 +40,7 @@ The pipeline converts RCAEval datasets to uview format, applies anomaly detectio
 - **Format**: All microservices combined in single CSV
 - **Sampling**: 1 second intervals
 
-**Fault Injection File (`injected_faults.txt`):**
+**Fault Injection File (`inject_time.txt`):**
 - Contains timestamp when failure was injected
 - Used to create ground truth labels for anomaly detection
 
@@ -54,7 +54,7 @@ The pipeline converts RCAEval datasets to uview format, applies anomaly detectio
 │   │   │   └── metrics/             # Per-service split
 │   │   │       ├── adservice/
 │   │   │       │   ├── data_train.csv
-│   │   │       │   └── data_test.csv
+│   │   │       │   └── data_test_labeled.csv
 │   │   │       ├── checkoutservice/
 │   │   │       └── ...
 │   │   └── ...
@@ -62,7 +62,7 @@ The pipeline converts RCAEval datasets to uview format, applies anomaly detectio
 └── ...
 ```
 
-**Service File (`data_train.csv`, `data_test.csv`):**
+**Service File (`data_train.csv`, `data_test_labeled.csv`):**
 - **Column naming**: `<service_name>_<metric_name>` (service prefix retained)
 - **Time column**: `timestamp` (renamed from `time`)
 - **Format**: One file per service
@@ -98,40 +98,18 @@ python3 usecases/postprocessing/rcaeval_to_uview_format.py \
 1. Reads mixed `metrics.csv` file
 2. Extracts service names from column prefixes (before first `_`)
 3. Creates separate directory for each service
-4. Splits data into `data_train.csv` (first N rows) and `data_test.csv` (remaining)
+4. Splits data into `data_train.csv` (first N rows) and `data_test_labeled.csv` (remaining)
 5. Renames `time` column to `timestamp`
-
-### Reverse Conversion (uview → RCAEval)
-
-After processing, convert back to RCAEval format:
-
-```bash
-python3 usecases/postprocessing/rcaeval_to_uview_format.py --reverse \
-  ~/RCAEval/data_sampled/RE2/RE2-OB/checkoutservice_cpu \
-  ~/RCAEval/data_reconstructed/RE2/RE2-OB/checkoutservice_cpu \
-  -v
-```
 
 ## Step 2: Anomaly Detection
 
 ### Prerequisites
 
 **Environment Setup:**
-1. Set `DATASET_DIR` to experiment root:
-   ```bash
-   export DATASET_DIR=~/RCAEval/data_per_service/RE2/RE2-OB/checkoutservice_cpu
-   ```
-
-2. Extract fault injection timestamp from original data:
-   ```bash
-   # Read timestamp from injected_faults.txt
-   FAULT_TIMESTAMP=$(cat ~/RCAEval/data/RE2/RE2-OB/checkoutservice_cpu/1/injected_faults.txt)
-   ```
-
-3. **Add ground truth labels** to test data:
-   - Add `label` column to each `data_test.csv`
-   - Set `label=1` for timestamps ≥ fault injection time
-   - Set `label=0` for timestamps < fault injection time
+Set `DATASET_DIR` to experiment root:
+  ```bash
+  export DATASET_DIR=~/RCAEval/data_per_service/RE2/RE2-OB/checkoutservice_cpu
+  ```
 
 ### Run Anomaly Detection
 
@@ -153,12 +131,6 @@ DATASET_DIR=~/RCAEval/data_per_service/RE2/RE2-OB/checkoutservice_cpu/1 \
 - `fdsketch`: Frequent Directions Sketch
 - `pca`: Principal Component Analysis
 - `knn`: K-Nearest Neighbors
-- `lof`: Local Outlier Factor
-- `iforest`: Isolation Forest
-- `vae`: Variational Autoencoder
-- `ocsvm`: One-Class SVM
-- `mcd`: Minimum Covariance Determinant
-- `gmm`: Gaussian Mixture Model
 
 **Configuration** (edit in script):
 - `CONTAMINATIONS`: Array of contamination levels (default: `["0.01"]`)
@@ -187,8 +159,7 @@ Creates predictions with anomaly scores in:
 Apply adaptive sampling mechanisms that use anomaly scores to bias sampling toward interesting periods.
 
 **Samplers Available:**
-- **SifterSampler**: Simplified version with relative weighting over sliding window
-- **SifterSamplerOriginal**: Original with alpha correction for rate control
+- **SifterSampler**: Sampler with alpha correction for budget control and relative weighting over sliding window
 - **SieveSampler**: Variance-based sampling with sigmoid activation
 
 **Key Concept:**
@@ -204,12 +175,12 @@ Instead of uniform sampling (e.g., every 30 seconds), adaptive sampling:
 
 **Steps:**
 1. Load predictions with anomaly scores
-2. Create sampler instance (e.g., `SifterSamplerOriginal(window_size=100, samp_prob=0.1)`)
+2. Create sampler instance (e.g., `SifterSampler(window_size=100, samp_prob=0.1)`)
 3. Apply sampling to each time series point
 4. Reconstruct full time series via linear interpolation
 5. Compute reconstruction quality metrics
 
-### SifterSamplerOriginal
+### SifterSampler
 
 **Formula:**
 ```
@@ -225,10 +196,10 @@ w_i = loss_i - min(losses)
 
 **Example:**
 ```python
-from normalizers import SifterSamplerOriginal
+from normalizers import SifterSampler
 
 # Create sampler with 10% sampling budget
-sifter = SifterSamplerOriginal(window_size=100, samp_prob=0.1)
+sifter = SifterSampler(window_size=100, samp_prob=0.1)
 
 # For each anomaly score
 for score in anomaly_scores:
@@ -253,60 +224,56 @@ for score in anomaly_scores:
 uniform_rate = 1.0 / 30  # ≈ 0.033 (3.3%)
 
 # Adaptive: Use similar budget but focus on anomalies
-sifter = SifterSamplerOriginal(window_size=100, samp_prob=0.033)
+sifter = SifterSampler(window_size=100, samp_prob=0.033)
 ```
 
-## Step 4: Time Series Reconstruction
+## Step 3: Time Series Reconstruction
 
 ### Linear Interpolation
 
 After sampling, reconstruct to original resolution using linear interpolation.
 
-**Method** (from `sampling.py`):
-```python
-def reconstruct_signal(df_sampled, interpolation_method='linear'):
-    """
-    Reconstruct time series from sampled points.
-    
-    Args:
-        df_sampled: DataFrame with 'sampled' boolean column
-        interpolation_method: 'linear', 'cubic', 'nearest'
-    
-    Returns:
-        df_reconstructed: Full time series with interpolated values
-        value_cols: List of metric column names
-    """
-    # Identify sampled points
-    sampled_points = df_sampled[df_sampled['sampled']]
-    
-    # For each metric column
-    for col in value_cols:
-        # Interpolate missing values
-        df_reconstructed[col] = df_reconstructed[col].interpolate(
-            method=interpolation_method
-        )
-    
-    return df_reconstructed, value_cols
-```
+**Method** (`reconstruct_signal` from `sampling.py`):
 
-### Quality Metrics
+## Step 4: Export Sampled Datasets
 
-For us the quality metric will be the performance on downstream RCA tasks using the reconstructed data. Do not add code to compute correlation, MAE, RMSE against original data.
-
-## Step 5: Export Sampled Datasets
+I want to play with RCAEval downstream tasks, so I need to convert reconstructed datasets back to RCAEval format.
+The idea is that I'll apply bias sampling for various budgets and anomaly detection algorithms, reconstruct the time series, and then export them in RCAEval format for RCA evaluation.
 
 ### Output Structure
 
 ```
-~/RCAEval/data_sampled/RE2/
+~/RCAEval/data_per_service/RE2/
 ├── RE2-OB/
 │   ├── checkoutservice_cpu/
 │   │   ├── 1/
-│   │   │   └── metrics/
-│   │   │       ├── adservice/
-│   │   │       │   └── data.csv          # Reconstructed time series
-│   │   │       ├── checkoutservice/
+│   │   │   ├── metrics/                # original per-service data
+│   │   │   │   ├── adservice/
+│   │   │   │   │   ├── data_train.csv
+│   │   │   │   │   └── data_test_labeled.csv
+│   │   │   │   ├── checkoutservice/
+│   │   │   │   └── ...
+│   │   │   ├── results/                # Anomaly detection outputs
+│   │   │   │   ├── adservice/
+│   │   │   │   │   ├── pca_0.01_predictions.csv
+│   │   │   │   │   ├── fdsketch_0.01_predictions.csv
+│   │   │   │   │   └── ...
+│   │   │   │   └── ...
+│   │   │   └── sampling/               # Sampled & reconstructed data
+│   │   │       ├── pca/
+│   │   │       │   ├── sifter_0.05/
+│   │   │       │   │   ├── adservice/
+│   │   │       │   │   │   └── data.csv
+│   │   │       │   │   ├── checkoutservice/
+│   │   │       │   │   │   └── data.csv
+│   │   │       │   │   └── ...
+│   │   │       │   ├── sifter_0.10/
+│   │   │       │   └── ...
+│   │   │       ├── fdsketch/
+│   │   │       │   ├── sifter_0.05/
+│   │   │       │   └── ...
 │   │   │       └── ...
+│   │   ├── 2/
 │   │   └── ...
 │   └── ...
 └── ...
@@ -321,13 +288,8 @@ For us the quality metric will be the performance on downstream RCA tasks using 
 4. Preserved temporal alignment across services
 
 **Convert back to RCAEval format:**
-```bash
-# Export sampled datasets in RCAEval convention
-python3 usecases/postprocessing/rcaeval_to_uview_format.py --reverse \
-  ~/RCAEval/data_sampled/RE2/RE2-OB \
-  ~/RCAEval/data_reconstructed/RE2/RE2-OB \
-  -v
-```
+Here, the idea is that we override the file metrics.csv into folders `~/RCAEval/data/RE2/RE2-OB/checkoutservice_cpu` with reconstructed data.
+We then run the RCA evaluation scripts on these modified datasets. I'll add the code to run the RCA benchmark later, do not worry of this for now.
 
 ## Workflow Summary
 
@@ -340,22 +302,18 @@ python3 usecases/postprocessing/rcaeval_to_uview_format.py \
   ~/RCAEval/data_per_service/RE2/RE2-OB/checkoutservice_cpu \
   -s 100 -v
 
-# 2. Add ground truth labels (TODO: automate this)
-# Manually add 'label' column to data_test.csv based on injected_faults.txt
-
-# 3. Run anomaly detection
+# 2. Run anomaly detection
 cd usecases/postprocessing
 DATASET_DIR=~/RCAEval/data_per_service/RE2/RE2-OB/checkoutservice_cpu/1 \
   ./compare_detectors.sh 1 checkoutservice fdsketch pca
 
-# 4. Apply adaptive sampling (use notebook or create script)
-# See adaptive-sampling/notebooks/sifter_sampling.ipynb
-# Output: ~/RCAEval/data_sampled/RE2/RE2-OB/checkoutservice_cpu/1/metrics/
+# 3. Apply adaptive sampling (use notebook or create script)
+# See adaptive-sampling/notebooks/sifter_sampling.ipynb for an example
 
-# 5. Convert back to RCAEval format for RCA evaluation
+# 4. Convert back to RCAEval format for RCA evaluation
 python3 usecases/postprocessing/rcaeval_to_uview_format.py --reverse \
-  ~/RCAEval/data_sampled/RE2/RE2-OB/checkoutservice_cpu \
-  ~/RCAEval/data_reconstructed/RE2/RE2-OB/checkoutservice_cpu \
+  ~/RCAEval/data_per_service/RE2/RE2-OB/checkoutservice_cpu/1/sampling/fdsketch/sifter_0.05 \
+  ~/RCAEval/data/RE2/RE2-OB/checkoutservice_cpu \
   -v
 ```
 
@@ -372,20 +330,6 @@ python3 usecases/postprocessing/rcaeval_to_uview_format.py --reverse \
 - 0.2 (20% - conservative)
 - Baseline: Uniform sampling at 30s intervals (~3.3%)
 
-**Metrics to Track:**
-1. **Reconstruction Quality**:
-   - Correlation (per-service average)
-   - MAE/RMSE (per-service average)
-   
-2. **RCA Performance**:
-   - Accuracy (% correct root cause identification)
-   - Precision/Recall
-   - Time to detection
-
-3. **Compression**:
-   - Actual sampling rate achieved
-   - Data reduction percentage
-
 ### Hypothesis
 Adaptive sampling should:
 - ✅ Focus on anomalous regions (failure injection period)
@@ -394,51 +338,7 @@ Adaptive sampling should:
 - ✅ Outperform uniform sampling at same budget
 
 ### Validation
-Compare RCA results on:
-1. **Original data** (full resolution)
-2. **Uniformly sampled data** (e.g., 30s intervals)
-3. **Adaptively sampled data** (Sifter with various budgets)
-
-## Directory Structure Reference
-
-```
-~/RCAEval/
-├── data/                           # Original RCAEval datasets
-│   └── RE2/
-│       ├── RE2-OB/                 # Online Boutique
-│       ├── RE2-SS/                 # Sock Shop
-│       └── RE2-TT/                 # Train Ticket
-│
-├── data_per_service/               # Converted to uview format
-│   └── RE2/
-│       └── RE2-OB/
-│           └── checkoutservice_cpu/
-│               └── 1/
-│                   ├── metrics/
-│                   │   ├── adservice/
-│                   │   │   ├── data_train.csv
-│                   │   │   └── data_test.csv
-│                   │   └── ...
-│                   └── results/     # Anomaly detection outputs
-│                       └── adservice/
-│                           └── fdsketch_0.01_predictions.csv
-│
-├── data_sampled/                   # After adaptive sampling
-│   └── RE2/
-│       └── RE2-OB/
-│           └── checkoutservice_cpu/
-│               └── 1/
-│                   └── metrics/
-│                       └── adservice/
-│                           └── data.csv  # Reconstructed
-│
-└── data_reconstructed/             # Converted back to RCAEval
-    └── RE2/
-        └── RE2-OB/
-            └── checkoutservice_cpu/
-                └── 1/
-                    └── metrics.csv     # All services merged
-```
+I will compare RCA results using RCAEval benchmarks later on. You should not address this part here.
 
 ## Key Files
 
@@ -457,38 +357,10 @@ Compare RCA results on:
 - `adaptive-sampling/compare_sampling.py`: Loading and comparison utilities
 - `adaptive-sampling/plot/`: Visualization functions
 
-## Troubleshooting
 
-### Issue: Missing 'score' column in predictions
-**Solution**: Ensure anomaly detector outputs include score column, not just binary predictions
+## Task to be done
+Implement the pipeline described above. You can showcase with a notebook that processes one RCAEval experiment end-to-end. Then I expect you to create scripts to batch process multiple experiments for later RCA evaluation.
 
-### Issue: Label mismatch
-**Solution**: Verify fault injection timestamp matches between `injected_faults.txt` and labels
-
-### Issue: Reconstruction quality poor
-**Solution**: 
-- Increase sampling budget
-- Check interpolation method (try 'cubic' instead of 'linear')
-- Verify sampler window_size is appropriate
-
-### Issue: DATASET_DIR not recognized
-**Solution**: Export environment variable before running:
-```bash
-export DATASET_DIR=~/RCAEval/data_per_service/RE2/RE2-OB/checkoutservice_cpu/1
-```
-
-## References
-
-- **RCAEval**: https://github.com/phamquiluan/RCAEval
-- **uview**: https://github.com/alessandrocornacchia/uview
-- **Sifter Sampling**: See `adaptive-sampling/notebooks/sifter_sampling.ipynb`
-- **Frequent Directions**: See `classifiers/fdsketch/`
-
-## Next Steps
-
-1. ✅ Automate label addition from `injected_faults.txt`
-2. ✅ Create batch processing notebook for sampling all experiments
-3. ✅ Define RCA accuracy evaluation metrics
-4. ✅ Run systematic experiments across budgets
-5. ✅ Generate comparison plots (quality vs. budget)
-6. ✅ Validate RCA performance on sampled data
+### Where to write the code
+- Create new files under folder `downstream_rca`. 
+- If you create notebooks, create a subfoler `downstream_rca/notebooks`

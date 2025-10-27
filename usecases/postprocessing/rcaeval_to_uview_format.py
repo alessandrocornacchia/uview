@@ -1,25 +1,24 @@
 #!/usr/bin/env python3
 """
-Script to convert RCAEval metrics.csv files to uview format.
+Script to decompose mixed metrics.csv files into per-service CSV files.
 
 This script processes RCAEval dataset files: https://github.com/phamquiluan/RCAEval 
 where all microservice metrics are mixed in a single metrics.csv file, 
-and splits them into separate files for each service with train/test split,
+and splits them into separate data.csv files for each service, 
 creating a directory structure similar to uview artifacts.
 
 Input structure:
   ~/RCAEval/data/RE2/RE2-OB/<service>_<failure>/2/metrics.csv
 
 Output structure:
-  ~/RCAEval/data_per_service/RE2/RE2-OB/<service>_<failure>/2/metrics/<service_name>/data_train.csv
-  ~/RCAEval/data_per_service/RE2/RE2-OB/<service>_<failure>/2/metrics/<service_name>/data_test.csv
+  ~/RCAEval/data_per_service/RE2/RE2-OB/<service>_<failure>/2/metrics/<service_name>/data.csv
 """
 
 import os
 import sys
 import pandas as pd
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple
 import argparse
 
 try:
@@ -28,6 +27,53 @@ except ImportError:
     # Fallback if tqdm is not available
     def tqdm(iterable, desc=None):
         return iterable
+
+
+# Environment variable for custom output filenames
+# Format: "single,train,test" (e.g., "data.csv,data_train.csv,data_test_labeled.csv")
+OUTPUT_FILES_ENV = 'RCAEVAL_OUTPUT_FILES'
+
+def get_output_filenames() -> Tuple[str, str, str]:
+    """
+    Get output filenames from environment variable or use defaults.
+    
+    Returns:
+        Tuple of (single_file, train_file, test_file)
+    """
+    env_value = os.environ.get(OUTPUT_FILES_ENV)
+    
+    if env_value:
+        parts = env_value.split(',')
+        if len(parts) == 3:
+            return tuple(parts)
+        else:
+            print(f"Warning: {OUTPUT_FILES_ENV} should have format 'single,train,test'. Using defaults.")
+    
+    return ('data.csv', 'data_train.csv', 'data_test_labeled.csv')
+
+
+def read_injection_time(metrics_file_dir: Path) -> Optional[float]:
+    """
+    Read fault injection timestamp from inject_time.txt in the same directory as metrics.csv.
+    
+    Args:
+        metrics_file_dir: Directory containing metrics.csv
+    
+    Returns:
+        Injection timestamp as float, or None if file not found
+    """
+    inject_time_file = metrics_file_dir / 'inject_time.txt'
+    
+    if not inject_time_file.exists():
+        return None
+    
+    try:
+        with open(inject_time_file, 'r') as f:
+            content = f.read().strip()
+            return float(content)
+    except (ValueError, IOError) as e:
+        print(f"Warning: Could not read injection time from {inject_time_file}: {e}")
+        return None
 
 
 def extract_service_name(column: str) -> str:
@@ -41,8 +87,8 @@ def extract_service_name(column: str) -> str:
     Returns:
         Service name (e.g., 'adservice')
     """
-    if column == 'time' or column == 'timestamp':
-        return 'timestamp'
+    if column == 'time':
+        return 'time'
     
     parts = column.split('_')
     if len(parts) > 0:
@@ -74,134 +120,13 @@ def group_columns_by_service(df: pd.DataFrame) -> Dict[str, List[str]]:
     return service_columns
 
 
-def convert_uview_to_rcaeval(input_dir: Path, output_file: Path, verbose: bool = False):
+def decompose_metrics_file(input_file: Path, output_dir: Path, train_size: int = None, verbose: bool = False):
     """
-    Convert uview format (per-service files) back to RCAEval format (single mixed file).
-    
-    Args:
-        input_dir: Directory containing per-service subdirectories with data files
-        output_file: Path to output metrics.csv file
-        verbose: Print detailed progress information
-    """
-    if not input_dir.exists():
-        print(f"Error: Input directory does not exist: {input_dir}")
-        return
-    
-    if verbose:
-        print(f"Converting from uview format: {input_dir}")
-    
-    # Find all service directories
-    service_dirs = [d for d in input_dir.iterdir() if d.is_dir()]
-    
-    if len(service_dirs) == 0:
-        print(f"Error: No service directories found in {input_dir}")
-        return
-    
-    # Collect all dataframes
-    service_dataframes = {}
-    
-    for service_dir in service_dirs:
-        service_name = service_dir.name
-        
-        # Look for data files (prefer data.csv, then try data_train.csv + data_test.csv)
-        data_file = service_dir / 'data.csv'
-        train_file = service_dir / 'data_train.csv'
-        test_file = service_dir / 'data_test.csv'
-        
-        if data_file.exists():
-            # Single data file
-            try:
-                df = pd.read_csv(data_file)
-                service_dataframes[service_name] = df
-                if verbose:
-                    print(f"  Loaded {service_name}: {len(df)} rows from {data_file.name}")
-            except Exception as e:
-                print(f"Error reading {data_file}: {e}")
-                continue
-        elif train_file.exists() and test_file.exists():
-            # Concatenate train and test files
-            try:
-                train_df = pd.read_csv(train_file)
-                test_df = pd.read_csv(test_file)
-                df = pd.concat([train_df, test_df], ignore_index=True)
-                service_dataframes[service_name] = df
-                if verbose:
-                    print(f"  Loaded {service_name}: {len(train_df)} train + {len(test_df)} test = {len(df)} rows")
-            except Exception as e:
-                print(f"Error reading {train_file} or {test_file}: {e}")
-                continue
-        else:
-            if verbose:
-                print(f"  Skipping {service_name}: no data files found")
-            continue
-    
-    if len(service_dataframes) == 0:
-        print("Error: No valid service data found")
-        return
-    
-    # Merge all dataframes on timestamp
-    merged_df = None
-    timestamp_col = None
-    
-    for service_name, df in service_dataframes.items():
-        # Rename 'timestamp' back to 'time' if needed
-        if 'timestamp' in df.columns:
-            timestamp_col = 'timestamp'
-        elif 'time' in df.columns:
-            timestamp_col = 'time'
-        else:
-            print(f"Error: No timestamp/time column found in {service_name}")
-            continue
-        
-        # Rename all columns except timestamp to include service prefix
-        columns_to_rename = {col: col if col == timestamp_col else f"{service_name}_{col}" 
-                            for col in df.columns if col != timestamp_col}
-        
-        # For columns that already have the service prefix, don't add it again
-        columns_to_rename = {}
-        for col in df.columns:
-            if col == timestamp_col:
-                columns_to_rename[col] = col
-            elif col.startswith(f"{service_name}_"):
-                # Already has prefix
-                columns_to_rename[col] = col
-            else:
-                # Add prefix
-                columns_to_rename[col] = f"{service_name}_{col}"
-        
-        df_renamed = df.rename(columns=columns_to_rename)
-        
-        if merged_df is None:
-            merged_df = df_renamed
-        else:
-            # Merge on timestamp
-            merged_df = pd.merge(merged_df, df_renamed, on=timestamp_col, how='outer')
-    
-    # Rename timestamp back to time for RCAEval format
-    if timestamp_col == 'timestamp':
-        merged_df.rename(columns={'timestamp': 'time'}, inplace=True)
-    
-    # Sort by time
-    merged_df.sort_values('time', inplace=True)
-    
-    # Create output directory if needed
-    output_file.parent.mkdir(parents=True, exist_ok=True)
-    
-    # Save merged file
-    merged_df.to_csv(output_file, index=False)
-    
-    if verbose:
-        print(f"  Merged {len(service_dataframes)} services into {output_file}")
-        print(f"  Output shape: {merged_df.shape[0]} rows, {merged_df.shape[1]} columns")
-
-
-def convert_metrics_file(input_file: Path, output_dir: Path, train_size: int = None, verbose: bool = False):
-    """
-    Convert a single metrics.csv file into per-service files with train/test split.
+    Decompose a single metrics.csv file into per-service files.
     
     Args:
         input_file: Path to input metrics.csv file
-        output_dir: Base output directory for converted files
+        output_dir: Base output directory for decomposed files
         train_size: Number of rows to use for training dataset. If None, no split is performed.
         verbose: Print detailed progress information
     """
@@ -223,6 +148,11 @@ def convert_metrics_file(input_file: Path, output_dir: Path, train_size: int = N
     if 'time' in df.columns:
         df.rename(columns={'time': 'timestamp'}, inplace=True)
     
+    # Read injection time for labeling
+    injection_time = read_injection_time(input_file.parent)
+    if injection_time is not None and verbose:
+        print(f"  Fault injection time: {injection_time}")
+    
     # Group columns by service
     service_columns = group_columns_by_service(df)
     
@@ -233,6 +163,11 @@ def convert_metrics_file(input_file: Path, output_dir: Path, train_size: int = N
         print(f"  Found {len(service_columns)} services: {', '.join(sorted(service_columns.keys()))}")
         if train_size is not None:
             print(f"  Train size: {train_size} rows, Test size: {len(df) - train_size} rows")
+        else:
+            print(f"  ⚠️ No train/test split will be performed")
+    
+    # Get filenames from environment or defaults
+    single_file, train_file, test_file = get_output_filenames()
     
     # Create output directory for each service and save data
     for service_name, columns in service_columns.items():
@@ -253,122 +188,90 @@ def convert_metrics_file(input_file: Path, output_dir: Path, train_size: int = N
                 train_df = service_df.iloc[:train_size].copy()
                 test_df = service_df.iloc[train_size:].copy()
             
-            # Save train and test files
-            train_file = service_dir / 'data_train.csv'
-            test_file = service_dir / 'data_test.csv'
+            # Add label column to test data if injection time is available
+            if injection_time is not None:
+                test_df['label'] = (test_df['timestamp'] >= injection_time).astype(int)
+                if verbose:
+                    anomaly_count = test_df['label'].sum()
+                    print(f"    {service_name}: Added labels - {anomaly_count}/{len(test_df)} anomalous samples")
             
-            train_df.to_csv(train_file, index=False)
-            test_df.to_csv(test_file, index=False)
+            # Save train and test files
+            train_output = service_dir / train_file
+            test_output = service_dir / test_file
+            
+            train_df.to_csv(train_output, index=False)
+            test_df.to_csv(test_output, index=False)
             
             if verbose:
-                print(f"    {service_name}: {len(columns)} metrics -> {train_file} ({len(train_df)} rows), {test_file} ({len(test_df)} rows)")
+                print(f"    {service_name}: {len(columns)} metrics -> {train_output} ({len(train_df)} rows), {test_output} ({len(test_df)} rows)")
         else:
             # Save single file without split
-            output_file = service_dir / 'data.csv'
+            # Add label column if injection time is available
+            if injection_time is not None:
+                service_df['label'] = (service_df['timestamp'] >= injection_time).astype(int)
+            
+            output_file = service_dir / single_file
             service_df.to_csv(output_file, index=False)
             
             if verbose:
                 print(f"    {service_name}: {len(columns)} metrics -> {output_file}")
 
 
-def process_directory_tree(input_base: Path, output_base: Path, train_size: int = None, verbose: bool = False, reverse: bool = False):
+def process_directory_tree(input_base: Path, output_base: Path, train_size: int = None, verbose: bool = False):
     """
-    Process entire directory tree of RCAEval data or uview data.
+    Process entire directory tree of RCAEval data.
     
     Args:
-        input_base: Base input directory
-        output_base: Base output directory
+        input_base: Base input directory (e.g., ~/RCAEval/data/RE2/RE2-OB)
+        output_base: Base output directory (e.g., ~/RCAEval/data_per_service/RE2/RE2-OB)
         train_size: Number of rows to use for training dataset. If None, no split is performed.
         verbose: Print detailed progress information
-        reverse: If True, convert from uview format to RCAEval format
     """
-    if reverse:
-        # Convert from uview format to RCAEval format
-        # Find all directories that contain service subdirectories
-        metrics_dirs = []
+    # Find all metrics.csv files
+    metrics_files = list(input_base.rglob('metrics.csv'))
+    
+    if len(metrics_files) == 0:
+        print(f"No metrics.csv files found in {input_base}")
+        return
+    
+    print(f"Found {len(metrics_files)} metrics.csv files to process")
+    
+    # Process each file
+    for metrics_file in tqdm(metrics_files, desc="Processing files"):
+        # Get relative path from input base
+        rel_path = metrics_file.relative_to(input_base)
         
-        # Look for directories containing service subdirectories with data files
-        for root, dirs, files in os.walk(input_base):
-            root_path = Path(root)
-            # Check if this directory contains service directories with data files
-            has_services = False
-            for d in dirs:
-                service_dir = root_path / d
-                if (service_dir / 'data.csv').exists() or \
-                   ((service_dir / 'data_train.csv').exists() and (service_dir / 'data_test.csv').exists()):
-                    has_services = True
-                    break
-            
-            if has_services:
-                metrics_dirs.append(root_path)
+        # Remove 'metrics.csv' from the path to get the directory structure
+        rel_dir = rel_path.parent
         
-        if len(metrics_dirs) == 0:
-            print(f"No uview format directories found in {input_base}")
-            return
+        # Create output directory: add 'metrics' subdirectory
+        output_dir = output_base / rel_dir / 'metrics'
         
-        print(f"Found {len(metrics_dirs)} uview format directories to process")
-        
-        # Process each directory
-        for metrics_dir in tqdm(metrics_dirs, desc="Processing directories"):
-            # Get relative path from input base
-            rel_path = metrics_dir.relative_to(input_base)
-            
-            # Create output directory
-            output_dir = output_base / rel_path.parent
-            output_dir.mkdir(parents=True, exist_ok=True)
-            
-            # Output file
-            output_file = output_dir / 'metrics.csv'
-            
-            # Convert
-            convert_uview_to_rcaeval(metrics_dir, output_file, verbose=verbose)
-    else:
-        # Convert from RCAEval format to uview format
-        # Find all metrics.csv files
-        metrics_files = list(input_base.rglob('metrics.csv'))
-        
-        if len(metrics_files) == 0:
-            print(f"No metrics.csv files found in {input_base}")
-            return
-        
-        print(f"Found {len(metrics_files)} metrics.csv files to process")
-        
-        # Process each file
-        for metrics_file in tqdm(metrics_files, desc="Processing files"):
-            # Get relative path from input base
-            rel_path = metrics_file.relative_to(input_base)
-            
-            # Remove 'metrics.csv' from the path to get the directory structure
-            rel_dir = rel_path.parent
-            
-            # Create output directory: add 'metrics' subdirectory
-            output_dir = output_base / rel_dir / 'metrics'
-            
-            # Process the file
-            convert_metrics_file(metrics_file, output_dir, train_size=train_size, verbose=verbose)
+        # Process the file
+        decompose_metrics_file(metrics_file, output_dir, train_size=train_size, verbose=verbose)
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description='Convert between RCAEval and uview metric file formats',
+        description='Convert RCAEval metrics.csv files to uview format with per-service split and automatic labeling',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Convert RCAEval to uview format with train/test split
+  # Process single experiment with train/test split
   %(prog)s ~/RCAEval/data/RE2/RE2-OB ~/RCAEval/data_per_service/RE2/RE2-OB -s 100
   
-  # Convert uview format back to RCAEval format
-  %(prog)s --reverse ~/RCAEval/data_per_service/RE2/RE2-OB ~/RCAEval/data_reconstructed/RE2/RE2-OB
+  # Process specific failure case
+  %(prog)s ~/RCAEval/data/RE2/RE2-OB/checkoutservice_mem ~/RCAEval/data_per_service/RE2/RE2-OB/checkoutservice_mem -s 100
   
-  # Process single file (RCAEval to uview)
+  # Process single metrics file
   %(prog)s -f ~/RCAEval/data/RE2/RE2-OB/checkoutservice_mem/2/metrics.csv \\
            -o ~/RCAEval/data_per_service/RE2/RE2-OB/checkoutservice_mem/2/metrics \\
            -s 100
-  
-  # Process single directory (uview to RCAEval)
-  %(prog)s --reverse \\
-           -f ~/RCAEval/data_per_service/RE2/RE2-OB/checkoutservice_mem/2/metrics \\
-           -o ~/RCAEval/data_reconstructed/RE2/RE2-OB/checkoutservice_mem/2/metrics.csv
+
+Environment Variables:
+  RCAEVAL_OUTPUT_FILES  Custom output filenames (format: "single,train,test")
+                        Default: "data.csv,data_train.csv,data_test_labeled.csv"
+                        Example: export RCAEVAL_OUTPUT_FILES="full.csv,train.csv,test.csv"
         """
     )
     
@@ -383,32 +286,26 @@ Examples:
         'output_path',
         type=str,
         nargs='?',
-        help='Output directory or file path'
+        help='Output directory path'
     )
     
     parser.add_argument(
         '-f', '--file',
         type=str,
-        help='Process a single file/directory: metrics.csv file for forward conversion, or metrics directory for reverse conversion'
+        help='Process a single metrics.csv file'
     )
     
     parser.add_argument(
         '-o', '--output',
         type=str,
-        help='Output directory/file for single file mode'
+        help='Output directory for single file mode'
     )
     
     parser.add_argument(
         '-s', '--train-size',
         type=int,
         default=None,
-        help='Number of rows to use for training dataset. Remaining rows will be used for test dataset. Only used in forward conversion.'
-    )
-    
-    parser.add_argument(
-        '-r', '--reverse',
-        action='store_true',
-        help='Reverse mode: convert from uview format back to RCAEval format'
+        help='Number of rows to use for training dataset. Remaining rows will be used for test dataset.'
     )
     
     parser.add_argument(
@@ -419,27 +316,16 @@ Examples:
     
     args = parser.parse_args()
     
-    # Single file/directory mode
+    # Single file mode
     if args.file:
         if not args.output:
             print("Error: --output is required when using --file")
             sys.exit(1)
         
-        input_path = Path(args.file).expanduser()
-        output_path = Path(args.output).expanduser()
+        input_file = Path(args.file).expanduser()
+        output_dir = Path(args.output).expanduser()
         
-        if args.reverse:
-            # Convert from uview format to RCAEval format
-            if not input_path.is_dir():
-                print(f"Error: In reverse mode, input must be a directory containing service subdirectories")
-                sys.exit(1)
-            convert_uview_to_rcaeval(input_path, output_path, verbose=args.verbose)
-        else:
-            # Convert from RCAEval format to uview format
-            if not input_path.is_file():
-                print(f"Error: In forward mode, input must be a metrics.csv file")
-                sys.exit(1)
-            convert_metrics_file(input_path, output_path, train_size=args.train_size, verbose=args.verbose)
+        decompose_metrics_file(input_file, output_dir, train_size=args.train_size, verbose=args.verbose)
     
     # Directory mode
     elif args.input_path and args.output_path:
@@ -450,7 +336,7 @@ Examples:
             print(f"Error: Input path does not exist: {input_base}")
             sys.exit(1)
         
-        process_directory_tree(input_base, output_base, train_size=args.train_size, verbose=args.verbose, reverse=args.reverse)
+        process_directory_tree(input_base, output_base, train_size=args.train_size, verbose=args.verbose)
     
     else:
         parser.print_help()
